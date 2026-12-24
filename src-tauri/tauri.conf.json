@@ -1,8 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "Template App",
+  "productName": "Action X",
   "version": "0.1.0",
-  "identifier": "com.praeus.templateapp",
+  "identifier": "com.praeus.actionx",
   "build": {
     "frontendDist": "../ui"
   },
@@ -10,7 +10,7 @@
     "withGlobalTauri": true,
     "windows": [
       {
-        "title": "Template App",
+        "title": "Action X",
         "width": 1000,
         "height": 700
       }

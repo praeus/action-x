@@ -1,6 +1,6 @@
 [package]
 name = "app-core"
-description = "Services shared by apps built from the template: database + search, LLM and transcription"
+description = "The services of action-x: document store + search, LLM and transcription"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

@@ -11,10 +11,10 @@ pub enum Error {
     #[error("database error: {0}")]
     Db(String),
 
-    #[error("entity not found: {0}")]
+    #[error("document not found: {0}")]
     NotFound(String),
 
-    #[error("entity already exists: {0}")]
+    #[error("document already exists: {0}")]
     AlreadyExists(String),
 
     #[error("schema not found: {0}")]
@@ -27,7 +27,7 @@ pub enum Error {
     #[error("schema validation failed: {}", .0.join("; "))]
     Validation(Vec<String>),
 
-    #[error("invalid entity name: {0}")]
+    #[error("invalid name: {0}")]
     InvalidName(String),
 
     #[error("invalid field path: {0}")]

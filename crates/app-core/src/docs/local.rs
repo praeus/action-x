@@ -1,4 +1,4 @@
-//! [`DBManager`] on a local libSQL (SQLite) database.
+//! [`DocManager`] on a local libSQL (SQLite) database.
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -11,11 +11,11 @@ use serde_json::Value;
 use tokio::sync::Mutex;
 
 use super::{
-    path, DBManager, Entity, FilterOp, ListQuery, Page, SearchHit, SortDirection, SortKey,
+    path, DocManager, Document, FilterOp, ListQuery, Page, SearchHit, SortDirection, SortKey,
     MAX_PAGE_SIZE,
 };
-use crate::name::validate_namespace;
-use crate::{EntityName, Error, Result};
+use crate::name::{validate_name, validate_namespace, GLOBAL_NAMESPACE};
+use crate::{Error, Result};
 
 const MIGRATION: &str = r#"
 CREATE TABLE IF NOT EXISTS schema (
@@ -25,60 +25,62 @@ CREATE TABLE IF NOT EXISTS schema (
     updated_at INTEGER NOT NULL
 );
 
--- `name` is the full `outer::inner::name`; `namespace` is the part before
--- the last `::` ('' at the root), kept for namespace queries.
-CREATE TABLE IF NOT EXISTS entity (
-    name       TEXT PRIMARY KEY NOT NULL,
-    namespace  TEXT NOT NULL,
+-- `id` is the key of the full-text index. It must be an explicit INTEGER
+-- PRIMARY KEY: SQLite may renumber implicit rowids on VACUUM.
+CREATE TABLE IF NOT EXISTS document (
+    id         INTEGER PRIMARY KEY,
+    namespace  TEXT NOT NULL CHECK (namespace <> '' AND namespace NOT GLOB '*[^A-Za-z0-9_-]*'),
+    name       TEXT NOT NULL CHECK (name <> '' AND name NOT GLOB '*[^A-Za-z0-9_-]*'),
     schema     TEXT REFERENCES schema(name) ON UPDATE CASCADE ON DELETE RESTRICT,
     contents   TEXT NOT NULL CHECK (json_valid(contents)),
     created_at INTEGER NOT NULL,
-    updated_at INTEGER NOT NULL
+    updated_at INTEGER NOT NULL,
+    UNIQUE (namespace, name)
 );
-CREATE INDEX IF NOT EXISTS entity_schema_idx ON entity(schema);
-CREATE INDEX IF NOT EXISTS entity_namespace_idx ON entity(namespace);
+CREATE INDEX IF NOT EXISTS document_schema_idx ON document(schema);
 
--- Full-text index over every string value in an entity's document, kept in
--- step with `entity` by the triggers below. Its rowid is the entity's rowid.
-CREATE VIRTUAL TABLE IF NOT EXISTS entity_fts USING fts5(
+-- Full-text index over every string value in a document's contents, kept in
+-- step with `document` by the triggers below. Its rowid is the document's id.
+CREATE VIRTUAL TABLE IF NOT EXISTS document_fts USING fts5(
     text,
     tokenize = 'unicode61 remove_diacritics 2'
 );
 
-CREATE TRIGGER IF NOT EXISTS entity_fts_insert AFTER INSERT ON entity BEGIN
-    INSERT INTO entity_fts(rowid, text)
-    SELECT new.rowid, coalesce(group_concat(value, ' '), '')
+CREATE TRIGGER IF NOT EXISTS document_fts_insert AFTER INSERT ON document BEGIN
+    INSERT INTO document_fts(rowid, text)
+    SELECT new.id, coalesce(group_concat(value, ' '), '')
     FROM json_tree(new.contents) WHERE type = 'text';
 END;
 
-CREATE TRIGGER IF NOT EXISTS entity_fts_update AFTER UPDATE OF contents ON entity BEGIN
-    DELETE FROM entity_fts WHERE rowid = old.rowid;
-    INSERT INTO entity_fts(rowid, text)
-    SELECT new.rowid, coalesce(group_concat(value, ' '), '')
+CREATE TRIGGER IF NOT EXISTS document_fts_update AFTER UPDATE OF contents ON document BEGIN
+    DELETE FROM document_fts WHERE rowid = old.id;
+    INSERT INTO document_fts(rowid, text)
+    SELECT new.id, coalesce(group_concat(value, ' '), '')
     FROM json_tree(new.contents) WHERE type = 'text';
 END;
 
-CREATE TRIGGER IF NOT EXISTS entity_fts_delete AFTER DELETE ON entity BEGIN
-    DELETE FROM entity_fts WHERE rowid = old.rowid;
+CREATE TRIGGER IF NOT EXISTS document_fts_delete AFTER DELETE ON document BEGIN
+    DELETE FROM document_fts WHERE rowid = old.id;
 END;
 "#;
 
-const ENTITY_COLUMNS: &str = "e.name, e.schema, e.contents, e.created_at, e.updated_at";
+const DOCUMENT_COLUMNS: &str =
+    "d.namespace, d.name, d.schema, d.contents, d.created_at, d.updated_at";
 
-/// Local libSQL-backed [`DBManager`].
+/// Local libSQL-backed [`DocManager`].
 ///
 /// Statements run on one connection behind an async mutex, so every method is
 /// atomic with respect to the others. Read-modify-write methods (`set_field`,
 /// `merge_upsert`, ...) also run inside an immediate transaction, which keeps
 /// them atomic against other processes using the same file.
-pub struct LocalDBManager {
+pub struct LocalDocManager {
     conn: Mutex<Connection>,
     validators: RwLock<HashMap<String, Arc<jsonschema::Validator>>>,
     // Keeps the database open for the connection's lifetime.
     _db: Database,
 }
 
-impl LocalDBManager {
+impl LocalDocManager {
     /// Open (or create) a database file and bring its tables up to date.
     pub async fn open(path: impl AsRef<Path>) -> Result<Self> {
         if let Some(parent) = path.as_ref().parent() {
@@ -113,11 +115,7 @@ impl LocalDBManager {
     }
 
     /// The compiled validator for `name`, from cache or the `schema` table.
-    async fn validator(
-        &self,
-        conn: &Connection,
-        name: &str,
-    ) -> Result<Arc<jsonschema::Validator>> {
+    async fn validator(&self, conn: &Connection, name: &str) -> Result<Arc<jsonschema::Validator>> {
         if let Some(v) = self.validators.read().unwrap().get(name) {
             return Ok(v.clone());
         }
@@ -142,36 +140,32 @@ impl LocalDBManager {
     async fn insert(
         &self,
         conn: &Connection,
-        name: &EntityName,
+        namespace: &str,
+        name: &str,
         schema: Option<&str>,
         contents: Value,
-    ) -> Result<Entity> {
+    ) -> Result<Document> {
         self.check(conn, schema, &contents).await?;
         let now = now_ms();
         let text = serde_json::to_string(&contents)?;
         let result = conn
             .execute(
-                "INSERT INTO entity (name, namespace, schema, contents, created_at, updated_at)
+                "INSERT INTO document (namespace, name, schema, contents, created_at, updated_at)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?5)",
-                params![
-                    name.as_str(),
-                    name.namespace().unwrap_or(""),
-                    schema,
-                    text,
-                    now
-                ],
+                params![namespace, name, schema, text, now],
             )
             .await;
         match result {
-            Ok(_) => Ok(Entity {
-                name: name.clone(),
+            Ok(_) => Ok(Document {
+                namespace: namespace.to_owned(),
+                name: name.to_owned(),
                 schema: schema.map(str::to_owned),
                 contents,
                 created_at: now,
                 updated_at: now,
             }),
             Err(e) if is_constraint(&e, "UNIQUE") || is_constraint(&e, "PRIMARY KEY") => {
-                Err(Error::AlreadyExists(name.to_string()))
+                Err(Error::AlreadyExists(key(namespace, name)))
             }
             Err(e) if is_constraint(&e, "FOREIGN KEY") => {
                 Err(Error::SchemaNotFound(schema.unwrap_or_default().to_owned()))
@@ -180,54 +174,56 @@ impl LocalDBManager {
         }
     }
 
-    /// Validate and write a new document (and possibly schema) for an
-    /// existing entity.
-    async fn update(&self, conn: &Connection, mut entity: Entity) -> Result<Entity> {
-        self.check(conn, entity.schema.as_deref(), &entity.contents)
+    /// Validate and write new contents (and possibly schema) for an
+    /// existing document.
+    async fn update(&self, conn: &Connection, mut document: Document) -> Result<Document> {
+        self.check(conn, document.schema.as_deref(), &document.contents)
             .await?;
-        entity.updated_at = now_ms().max(entity.updated_at);
+        document.updated_at = now_ms().max(document.updated_at);
         let changed = conn
             .execute(
-                "UPDATE entity SET schema = ?2, contents = ?3, updated_at = ?4 WHERE name = ?1",
+                "UPDATE document SET schema = ?3, contents = ?4, updated_at = ?5
+                 WHERE namespace = ?1 AND name = ?2",
                 params![
-                    entity.name.as_str(),
-                    entity.schema.as_deref(),
-                    serde_json::to_string(&entity.contents)?,
-                    entity.updated_at
+                    document.namespace.as_str(),
+                    document.name.as_str(),
+                    document.schema.as_deref(),
+                    serde_json::to_string(&document.contents)?,
+                    document.updated_at
                 ],
             )
             .await?;
         if changed == 0 {
-            return Err(Error::NotFound(entity.name.to_string()));
+            return Err(Error::NotFound(key(&document.namespace, &document.name)));
         }
-        Ok(entity)
+        Ok(document)
     }
 
-    /// Run a read-modify-write on one entity inside an immediate transaction.
-    async fn modify<F>(&self, name: &str, f: F) -> Result<Entity>
+    /// Run a read-modify-write on one document inside an immediate transaction.
+    async fn modify<F>(&self, namespace: &str, name: &str, f: F) -> Result<Document>
     where
-        F: FnOnce(&mut Entity) -> Result<bool> + Send,
+        F: FnOnce(&mut Document) -> Result<bool> + Send,
     {
-        EntityName::parse(name)?;
+        validate_key(namespace, name)?;
         let conn = self.conn.lock().await;
         let tx = conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .await?;
-        let mut entity = fetch(&tx, name)
+        let mut document = fetch(&tx, namespace, name)
             .await?
-            .ok_or_else(|| Error::NotFound(name.to_owned()))?;
-        let entity = if f(&mut entity)? {
-            self.update(&tx, entity).await?
+            .ok_or_else(|| Error::NotFound(key(namespace, name)))?;
+        let document = if f(&mut document)? {
+            self.update(&tx, document).await?
         } else {
-            entity
+            document
         };
         tx.commit().await?;
-        Ok(entity)
+        Ok(document)
     }
 }
 
 #[async_trait]
-impl DBManager for LocalDBManager {
+impl DocManager for LocalDocManager {
     async fn put_schema(&self, name: &str, schema: Value) -> Result<()> {
         if name.is_empty() {
             return Err(Error::InvalidArgument("schema name is empty".into()));
@@ -260,7 +256,7 @@ impl DBManager for LocalDBManager {
             .await
             .map_err(|e| {
                 if is_constraint(&e, "FOREIGN KEY") {
-                    Error::InvalidArgument(format!("schema `{name}` is still used by entities"))
+                    Error::InvalidArgument(format!("schema `{name}` is still used by documents"))
                 } else {
                     e.into()
                 }
@@ -286,117 +282,148 @@ impl DBManager for LocalDBManager {
         self.check(&conn, Some(schema), contents).await
     }
 
-    async fn verify(&self, name: &str) -> Result<()> {
-        EntityName::parse(name)?;
+    async fn verify(&self, namespace: &str, name: &str) -> Result<()> {
+        validate_key(namespace, name)?;
         let conn = self.conn.lock().await;
-        let entity = fetch(&conn, name)
+        let document = fetch(&conn, namespace, name)
             .await?
-            .ok_or_else(|| Error::NotFound(name.to_owned()))?;
-        self.check(&conn, entity.schema.as_deref(), &entity.contents)
+            .ok_or_else(|| Error::NotFound(key(namespace, name)))?;
+        self.check(&conn, document.schema.as_deref(), &document.contents)
             .await
     }
 
-    async fn create(&self, name: &str, schema: Option<&str>, contents: Value) -> Result<Entity> {
-        let name = EntityName::parse(name)?;
+    async fn create(
+        &self,
+        namespace: &str,
+        name: &str,
+        schema: Option<&str>,
+        contents: Value,
+    ) -> Result<Document> {
+        validate_key(namespace, name)?;
         let conn = self.conn.lock().await;
-        self.insert(&conn, &name, schema, contents).await
+        self.insert(&conn, namespace, name, schema, contents).await
     }
 
     async fn create_in(
         &self,
-        namespace: Option<&str>,
+        namespace: &str,
         schema: Option<&str>,
         contents: Value,
-    ) -> Result<Entity> {
-        let name = EntityName::new(namespace, &uuid::Uuid::new_v4().to_string())?;
+    ) -> Result<Document> {
+        validate_namespace(namespace)?;
+        let name = &uuid::Uuid::new_v4().to_string();
         let conn = self.conn.lock().await;
-        self.insert(&conn, &name, schema, contents).await
+        self.insert(&conn, namespace, name, schema, contents).await
     }
 
-    async fn get(&self, name: &str) -> Result<Option<Entity>> {
-        EntityName::parse(name)?;
+    async fn get(&self, namespace: &str, name: &str) -> Result<Option<Document>> {
+        validate_key(namespace, name)?;
         let conn = self.conn.lock().await;
-        fetch(&conn, name).await
+        fetch(&conn, namespace, name).await
     }
 
-    async fn get_contents(&self, name: &str) -> Result<Option<Value>> {
-        Ok(self.get(name).await?.map(|e| e.contents))
+    async fn get_contents(&self, namespace: &str, name: &str) -> Result<Option<Value>> {
+        Ok(self.get(namespace, name).await?.map(|d| d.contents))
     }
 
-    async fn set_contents(&self, name: &str, contents: Value) -> Result<Entity> {
-        self.modify(name, |entity| {
-            entity.contents = contents;
+    async fn set_contents(&self, namespace: &str, name: &str, contents: Value) -> Result<Document> {
+        self.modify(namespace, name, |document| {
+            document.contents = contents;
             Ok(true)
         })
         .await
     }
 
-    async fn get_field(&self, name: &str, field: &str) -> Result<Option<Value>> {
+    async fn get_field(&self, namespace: &str, name: &str, field: &str) -> Result<Option<Value>> {
         let segments = path::parse(field)?;
-        let entity = self
-            .get(name)
+        let document = self
+            .get(namespace, name)
             .await?
-            .ok_or_else(|| Error::NotFound(name.to_owned()))?;
-        Ok(path::get(&entity.contents, &segments).cloned())
+            .ok_or_else(|| Error::NotFound(key(namespace, name)))?;
+        Ok(path::get(&document.contents, &segments).cloned())
     }
 
-    async fn set_field(&self, name: &str, field: &str, value: Value) -> Result<Entity> {
+    async fn set_field(
+        &self,
+        namespace: &str,
+        name: &str,
+        field: &str,
+        value: Value,
+    ) -> Result<Document> {
         let segments = path::parse(field)?;
-        self.modify(name, |entity| {
-            path::set(&mut entity.contents, &segments, value, field)?;
+        self.modify(namespace, name, |document| {
+            path::set(&mut document.contents, &segments, value, field)?;
             Ok(true)
         })
         .await
     }
 
-    async fn remove_field(&self, name: &str, field: &str) -> Result<Entity> {
+    async fn remove_field(&self, namespace: &str, name: &str, field: &str) -> Result<Document> {
         let segments = path::parse(field)?;
-        self.modify(name, |entity| path::remove(&mut entity.contents, &segments, field))
-            .await
+        self.modify(namespace, name, |document| {
+            path::remove(&mut document.contents, &segments, field)
+        })
+        .await
     }
 
-    async fn merge_upsert(&self, name: &str, schema: Option<&str>, patch: Value) -> Result<Entity> {
-        let name = EntityName::parse(name)?;
+    async fn merge_upsert(
+        &self,
+        namespace: &str,
+        name: &str,
+        schema: Option<&str>,
+        patch: Value,
+    ) -> Result<Document> {
+        validate_key(namespace, name)?;
         let conn = self.conn.lock().await;
         let tx = conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .await?;
-        let entity = match fetch(&tx, name.as_str()).await? {
-            Some(mut entity) => {
-                json_patch::merge(&mut entity.contents, &patch);
+        let document = match fetch(&tx, namespace, name).await? {
+            Some(mut document) => {
+                json_patch::merge(&mut document.contents, &patch);
                 if let Some(schema) = schema {
-                    entity.schema = Some(schema.to_owned());
+                    document.schema = Some(schema.to_owned());
                 }
-                self.update(&tx, entity).await?
+                self.update(&tx, document).await?
             }
             None => {
                 // Merging into an empty document drops the patch's nulls.
                 let mut contents = Value::Null;
                 json_patch::merge(&mut contents, &patch);
-                self.insert(&tx, &name, schema, contents).await?
+                self.insert(&tx, namespace, name, schema, contents).await?
             }
         };
         tx.commit().await?;
-        Ok(entity)
+        Ok(document)
     }
 
-    async fn exists(&self, name: &str) -> Result<bool> {
-        EntityName::parse(name)?;
+    async fn exists(&self, namespace: &str, name: &str) -> Result<bool> {
+        validate_key(namespace, name)?;
         let conn = self.conn.lock().await;
         let mut rows = conn
-            .query("SELECT 1 FROM entity WHERE name = ?1", [name])
+            .query(
+                "SELECT 1 FROM document WHERE namespace = ?1 AND name = ?2",
+                [namespace, name],
+            )
             .await?;
         Ok(rows.next().await?.is_some())
     }
 
-    async fn delete(&self, name: &str) -> Result<bool> {
-        EntityName::parse(name)?;
+    async fn delete(&self, namespace: &str, name: &str) -> Result<bool> {
+        validate_key(namespace, name)?;
         let conn = self.conn.lock().await;
-        Ok(conn.execute("DELETE FROM entity WHERE name = ?1", [name]).await? > 0)
+        Ok(conn
+            .execute(
+                "DELETE FROM document WHERE namespace = ?1 AND name = ?2",
+                [namespace, name],
+            )
+            .await?
+            > 0)
     }
 
-    async fn list(&self, query: &ListQuery) -> Result<Page<Entity>> {
+    async fn list(&self, namespace: &str, query: &ListQuery) -> Result<Page<Document>> {
         let mut sql = Sql::default();
+        sql.visible_from(namespace)?;
         sql.where_clause(query)?;
         let where_params = sql.params.clone();
         let order = sql.order_by(query, false)?;
@@ -405,19 +432,19 @@ impl DBManager for LocalDBManager {
         let conn = self.conn.lock().await;
         let total = count(
             &conn,
-            &format!("SELECT count(*) FROM entity e {}", sql.where_),
+            &format!("SELECT count(*) FROM document d {}", sql.where_),
             where_params,
         )
         .await?;
 
         let select = format!(
-            "SELECT {ENTITY_COLUMNS} FROM entity e {} ORDER BY {order} LIMIT {limit} OFFSET {}",
+            "SELECT {DOCUMENT_COLUMNS} FROM document d {} ORDER BY {order} LIMIT {limit} OFFSET {}",
             sql.where_, query.offset
         );
         let mut rows = conn.query(&select, sql.params).await?;
         let mut items = Vec::new();
         while let Some(row) = rows.next().await? {
-            items.push(entity_from_row(&row)?);
+            items.push(document_from_row(&row)?);
         }
         Ok(Page {
             items,
@@ -427,17 +454,23 @@ impl DBManager for LocalDBManager {
         })
     }
 
-    async fn search(&self, text: &str, query: &ListQuery) -> Result<Page<SearchHit>> {
+    async fn search(
+        &self,
+        namespace: &str,
+        text: &str,
+        query: &ListQuery,
+    ) -> Result<Page<SearchHit>> {
         let fts = fts_query(text)
             .ok_or_else(|| Error::InvalidArgument("search text has no words".into()))?;
         let mut sql = Sql::default();
         sql.params.push(SqlValue::Text(fts));
-        sql.where_ = "WHERE entity_fts MATCH ?".into();
+        sql.where_ = "WHERE document_fts MATCH ?".into();
+        sql.visible_from(namespace)?;
         sql.where_clause(query)?;
         let where_params = sql.params.clone();
         let order = sql.order_by(query, true)?;
         let limit = page_size(query.limit)?;
-        let from = "FROM entity_fts JOIN entity e ON e.rowid = entity_fts.rowid";
+        let from = "FROM document_fts JOIN document d ON d.id = document_fts.rowid";
 
         let conn = self.conn.lock().await;
         let total = count(
@@ -448,8 +481,8 @@ impl DBManager for LocalDBManager {
         .await?;
 
         let select = format!(
-            "SELECT {ENTITY_COLUMNS}, bm25(entity_fts) AS rank,
-                    snippet(entity_fts, 0, '[', ']', '…', 16)
+            "SELECT {DOCUMENT_COLUMNS}, bm25(document_fts) AS rank,
+                    snippet(document_fts, 0, '[', ']', '…', 16)
              {from} {} ORDER BY {order} LIMIT {limit} OFFSET {}",
             sql.where_, query.offset
         );
@@ -457,9 +490,9 @@ impl DBManager for LocalDBManager {
         let mut items = Vec::new();
         while let Some(row) = rows.next().await? {
             items.push(SearchHit {
-                entity: entity_from_row(&row)?,
-                rank: row.get::<f64>(5)?,
-                snippet: row.get::<String>(6)?,
+                document: document_from_row(&row)?,
+                rank: row.get::<f64>(6)?,
+                snippet: row.get::<String>(7)?,
             });
         }
         Ok(Page {
@@ -495,27 +528,24 @@ impl Sql {
         Ok(())
     }
 
+    /// Only what a caller in `namespace` may see: its own documents and the
+    /// global ones.
+    fn visible_from(&mut self, namespace: &str) -> Result<()> {
+        validate_namespace(namespace)?;
+        self.and("d.namespace IN (?, ?)");
+        self.params.push(SqlValue::Text(namespace.to_owned()));
+        self.params
+            .push(SqlValue::Text(GLOBAL_NAMESPACE.to_owned()));
+        Ok(())
+    }
+
     fn where_clause(&mut self, query: &ListQuery) -> Result<()> {
-        if let Some(namespace) = &query.namespace {
-            validate_namespace(namespace)?;
-            if query.nested && namespace.is_empty() {
-                // Everything is within the root namespace.
-            } else if query.nested {
-                self.and("(e.namespace = ? OR e.namespace LIKE ? ESCAPE '\\')");
-                self.params.push(SqlValue::Text(namespace.clone()));
-                self.params
-                    .push(SqlValue::Text(format!("{}::%", like_escape(namespace))));
-            } else {
-                self.and("e.namespace = ?");
-                self.params.push(SqlValue::Text(namespace.clone()));
-            }
-        }
         if let Some(schema) = &query.schema {
-            self.and("e.schema = ?");
+            self.and("d.schema = ?");
             self.params.push(SqlValue::Text(schema.clone()));
         }
         for filter in &query.filters {
-            let field = "json_extract(e.contents, ?)";
+            let field = "json_extract(d.contents, ?)";
             match filter.op {
                 FilterOp::Exists => {
                     self.and(&format!("{field} IS NOT NULL"));
@@ -580,9 +610,10 @@ impl Sql {
                 SortDirection::Desc => "DESC",
             };
             let expr = match &sort.key {
-                SortKey::Name => "e.name".to_owned(),
-                SortKey::CreatedAt => "e.created_at".to_owned(),
-                SortKey::UpdatedAt => "e.updated_at".to_owned(),
+                SortKey::Namespace => "d.namespace".to_owned(),
+                SortKey::Name => "d.name".to_owned(),
+                SortKey::CreatedAt => "d.created_at".to_owned(),
+                SortKey::UpdatedAt => "d.updated_at".to_owned(),
                 SortKey::Rank if search => "rank".to_owned(),
                 SortKey::Rank => {
                     return Err(Error::InvalidArgument(
@@ -591,7 +622,7 @@ impl Sql {
                 }
                 SortKey::Field(field) => {
                     self.json_path(field)?;
-                    "json_extract(e.contents, ?)".to_owned()
+                    "json_extract(d.contents, ?)".to_owned()
                 }
             };
             terms.push(format!("{expr} {dir}"));
@@ -599,9 +630,19 @@ impl Sql {
         if search && query.sort.is_empty() {
             terms.push("rank ASC".to_owned());
         }
-        terms.push("e.name ASC".to_owned());
+        terms.push("d.name ASC, d.namespace ASC".to_owned());
         Ok(terms.join(", "))
     }
+}
+
+fn validate_key(namespace: &str, name: &str) -> Result<()> {
+    validate_namespace(namespace)?;
+    validate_name(name)
+}
+
+/// How a document is named in error messages.
+fn key(namespace: &str, name: &str) -> String {
+    format!("`{name}` in namespace `{namespace}`")
 }
 
 fn page_size(limit: u32) -> Result<u32> {
@@ -659,15 +700,17 @@ async fn count(conn: &Connection, sql: &str, params: Vec<SqlValue>) -> Result<u6
     Ok(row.get::<i64>(0)? as u64)
 }
 
-async fn fetch(conn: &Connection, name: &str) -> Result<Option<Entity>> {
+async fn fetch(conn: &Connection, namespace: &str, name: &str) -> Result<Option<Document>> {
     let mut rows = conn
         .query(
-            &format!("SELECT {ENTITY_COLUMNS} FROM entity e WHERE e.name = ?1"),
-            [name],
+            &format!(
+                "SELECT {DOCUMENT_COLUMNS} FROM document d WHERE d.namespace = ?1 AND d.name = ?2"
+            ),
+            [namespace, name],
         )
         .await?;
     match rows.next().await? {
-        Some(row) => Ok(Some(entity_from_row(&row)?)),
+        Some(row) => Ok(Some(document_from_row(&row)?)),
         None => Ok(None),
     }
 }
@@ -682,13 +725,14 @@ async fn load_schema(conn: &Connection, name: &str) -> Result<Option<Value>> {
     }
 }
 
-fn entity_from_row(row: &Row) -> Result<Entity> {
-    Ok(Entity {
-        name: EntityName::parse(&row.get::<String>(0)?)?,
-        schema: row.get(1)?,
-        contents: serde_json::from_str(&row.get::<String>(2)?)?,
-        created_at: row.get(3)?,
-        updated_at: row.get(4)?,
+fn document_from_row(row: &Row) -> Result<Document> {
+    Ok(Document {
+        namespace: row.get(0)?,
+        name: row.get(1)?,
+        schema: row.get(2)?,
+        contents: serde_json::from_str(&row.get::<String>(3)?)?,
+        created_at: row.get(4)?,
+        updated_at: row.get(5)?,
     })
 }
 

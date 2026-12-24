@@ -5,7 +5,7 @@ mod common;
 use std::sync::Arc;
 
 use app_core::{
-    db::LocalDBManager, llm::UnavailableLLM, transcription::UnavailableTranscriber, AudioClip,
+    docs::LocalDocManager, llm::UnavailableLLM, transcription::UnavailableTranscriber, AudioClip,
     Error, GenerateOptions, ListQuery, LocalManager, Manager, ManagerConfig, ModelStatus,
 };
 use serde_json::json;
@@ -25,24 +25,24 @@ fn without_models(data_dir: &std::path::Path) -> ManagerConfig {
 }
 
 #[tokio::test]
-async fn database_works_through_the_manager() {
+async fn documents_work_through_the_manager() {
     let dir = tempfile::tempdir().unwrap();
     let manager: Arc<dyn Manager> =
         Arc::new(LocalManager::start(without_models(dir.path())).await.unwrap());
     assert!(dir.path().join("app.db").exists());
 
-    let db = manager.db();
-    db.put_schema("todo", json!({"type": "object", "required": ["title"]}))
+    let docs = manager.docs();
+    docs.put_schema("todo", json!({"type": "object", "required": ["title"]}))
         .await
         .unwrap();
-    let todo = db
-        .create_in(None, Some("todo"), json!({"title": "write tests", "done": false}))
+    let todo = docs
+        .create_in("todos", Some("todo"), json!({"title": "write tests", "done": false}))
         .await
         .unwrap();
-    db.set_field(todo.name.as_str(), "/done", json!(true)).await.unwrap();
-    assert!(db.exists(todo.name.as_str()).await.unwrap());
-    let hits = db.search("tests", &ListQuery::new()).await.unwrap();
-    assert_eq!(hits.items[0].entity.contents["done"], json!(true));
+    docs.set_field("todos", &todo.name, "/done", json!(true)).await.unwrap();
+    assert!(docs.exists("todos", &todo.name).await.unwrap());
+    let hits = docs.search("todos", "tests", &ListQuery::new()).await.unwrap();
+    assert_eq!(hits.items[0].document.contents["done"], json!(true));
 }
 
 #[tokio::test]
@@ -76,11 +76,11 @@ async fn disabled_models_fail_fast() {
 async fn parts_can_be_swapped() {
     // Any implementation of the traits plugs in, e.g. a future remote client.
     let manager = LocalManager::from_parts(
-        Arc::new(LocalDBManager::open_in_memory().await.unwrap()),
+        Arc::new(LocalDocManager::open_in_memory().await.unwrap()),
         Arc::new(UnavailableLLM("remote LLM offline".into())),
         Arc::new(UnavailableTranscriber("remote ASR offline".into())),
     );
-    assert!(!manager.db().exists("x").await.unwrap());
+    assert!(!manager.docs().exists("ns", "x").await.unwrap());
     match manager.llm().wait_ready().await {
         Err(Error::ModelUnavailable(msg)) => assert_eq!(msg, "remote LLM offline"),
         other => panic!("{other:?}"),
@@ -96,7 +96,7 @@ fn errors_serialize_for_the_frontend() {
     assert!(value["message"].as_str().unwrap().contains("schema validation failed"));
 }
 
-/// Everything at once, with real models: the template's happy path.
+/// Everything at once, with real models: the happy path.
 #[cfg(all(feature = "llm", feature = "transcription"))]
 #[test]
 #[ignore = "downloads ~730 MB of models"]
@@ -132,10 +132,10 @@ fn all_services_start_and_answer() {
         assert!(transcript.text.len() < 10);
 
         // Store the LLM's answer and find it again.
-        let db = manager.db();
-        db.create("answer", None, json!({"text": answer}))
+        let docs = manager.docs();
+        docs.create("notes", "answer", None, json!({"text": answer}))
             .await
             .unwrap();
-        assert_eq!(db.search("yes", &ListQuery::new()).await.unwrap().total, 1);
+        assert_eq!(docs.search("notes", "yes", &ListQuery::new()).await.unwrap().total, 1);
     })
 }

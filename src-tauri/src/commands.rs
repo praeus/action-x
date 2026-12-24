@@ -1,10 +1,10 @@
 //! Tauri commands: a thin layer over the [`app_core::Manager`] traits.
 //!
-//! Arguments arrive camelCased from JavaScript (`invoke("entity_get_field",
-//! { name, path })`); errors are `{ kind, message, details }` objects.
+//! Arguments arrive camelCased from JavaScript (`invoke("doc_get_field",
+//! { namespace, name, path })`); errors are `{ kind, message, details }` objects.
 
 use app_core::{
-    AudioClip, Entity, GenerateOptions, ListQuery, ModelStatus, Page, SearchHit, Transcript,
+    AudioClip, Document, GenerateOptions, ListQuery, ModelStatus, Page, SearchHit, Transcript,
 };
 use futures::StreamExt;
 use serde::Serialize;
@@ -20,124 +20,164 @@ type Result<T> = std::result::Result<T, app_core::Error>;
 
 #[tauri::command]
 pub async fn schema_put(state: State<'_, AppState>, name: String, schema: Value) -> Result<()> {
-    state.0.db().put_schema(&name, schema).await
+    state.0.docs().put_schema(&name, schema).await
 }
 
 #[tauri::command]
 pub async fn schema_get(state: State<'_, AppState>, name: String) -> Result<Option<Value>> {
-    state.0.db().get_schema(&name).await
+    state.0.docs().get_schema(&name).await
 }
 
 #[tauri::command]
 pub async fn schema_delete(state: State<'_, AppState>, name: String) -> Result<bool> {
-    state.0.db().delete_schema(&name).await
+    state.0.docs().delete_schema(&name).await
 }
 
 #[tauri::command]
 pub async fn schema_list(state: State<'_, AppState>) -> Result<Vec<String>> {
-    state.0.db().list_schemas().await
+    state.0.docs().list_schemas().await
 }
 
-// ----- entities ----------------------------------------------------------
+// ----- documents ----------------------------------------------------------
 
-/// Create an entity named `name` (`outer::inner::name`). With no `name`, one
-/// is generated inside `namespace` (the root if that is missing too).
+/// Create a document. With no `name`, one is generated.
 #[tauri::command]
-pub async fn entity_create(
+pub async fn doc_create(
     state: State<'_, AppState>,
+    namespace: String,
     name: Option<String>,
-    namespace: Option<String>,
     schema: Option<String>,
     contents: Value,
-) -> Result<Entity> {
-    let db = state.0.db();
+) -> Result<Document> {
+    let docs = state.0.docs();
+    let schema = schema.as_deref();
     match name {
-        Some(name) => db.create(&name, schema.as_deref(), contents).await,
-        None => {
-            db.create_in(namespace.as_deref(), schema.as_deref(), contents)
-                .await
-        }
+        Some(name) => docs.create(&namespace, &name, schema, contents).await,
+        None => docs.create_in(&namespace, schema, contents).await,
     }
 }
 
 #[tauri::command]
-pub async fn entity_get(state: State<'_, AppState>, name: String) -> Result<Option<Entity>> {
-    state.0.db().get(&name).await
-}
-
-#[tauri::command]
-pub async fn entity_set(state: State<'_, AppState>, name: String, contents: Value) -> Result<Entity> {
-    state.0.db().set_contents(&name, contents).await
-}
-
-#[tauri::command]
-pub async fn entity_get_field(
+pub async fn doc_get(
     state: State<'_, AppState>,
+    namespace: String,
+    name: String,
+) -> Result<Option<Document>> {
+    state.0.docs().get(&namespace, &name).await
+}
+
+#[tauri::command]
+pub async fn doc_set(
+    state: State<'_, AppState>,
+    namespace: String,
+    name: String,
+    contents: Value,
+) -> Result<Document> {
+    state
+        .0
+        .docs()
+        .set_contents(&namespace, &name, contents)
+        .await
+}
+
+#[tauri::command]
+pub async fn doc_get_field(
+    state: State<'_, AppState>,
+    namespace: String,
     name: String,
     path: String,
 ) -> Result<Option<Value>> {
-    state.0.db().get_field(&name, &path).await
+    state.0.docs().get_field(&namespace, &name, &path).await
 }
 
 #[tauri::command]
-pub async fn entity_set_field(
+pub async fn doc_set_field(
     state: State<'_, AppState>,
+    namespace: String,
     name: String,
     path: String,
     value: Value,
-) -> Result<Entity> {
-    state.0.db().set_field(&name, &path, value).await
+) -> Result<Document> {
+    state
+        .0
+        .docs()
+        .set_field(&namespace, &name, &path, value)
+        .await
 }
 
 #[tauri::command]
-pub async fn entity_remove_field(
+pub async fn doc_remove_field(
     state: State<'_, AppState>,
+    namespace: String,
     name: String,
     path: String,
-) -> Result<Entity> {
-    state.0.db().remove_field(&name, &path).await
+) -> Result<Document> {
+    state.0.docs().remove_field(&namespace, &name, &path).await
 }
 
 #[tauri::command]
-pub async fn entity_merge_upsert(
+pub async fn doc_merge_upsert(
     state: State<'_, AppState>,
+    namespace: String,
     name: String,
     schema: Option<String>,
     patch: Value,
-) -> Result<Entity> {
-    state.0.db().merge_upsert(&name, schema.as_deref(), patch).await
+) -> Result<Document> {
+    state
+        .0
+        .docs()
+        .merge_upsert(&namespace, &name, schema.as_deref(), patch)
+        .await
 }
 
 #[tauri::command]
-pub async fn entity_exists(state: State<'_, AppState>, name: String) -> Result<bool> {
-    state.0.db().exists(&name).await
-}
-
-#[tauri::command]
-pub async fn entity_delete(state: State<'_, AppState>, name: String) -> Result<bool> {
-    state.0.db().delete(&name).await
-}
-
-#[tauri::command]
-pub async fn entity_verify(state: State<'_, AppState>, name: String) -> Result<()> {
-    state.0.db().verify(&name).await
-}
-
-#[tauri::command]
-pub async fn entity_list(
+pub async fn doc_exists(
     state: State<'_, AppState>,
+    namespace: String,
+    name: String,
+) -> Result<bool> {
+    state.0.docs().exists(&namespace, &name).await
+}
+
+#[tauri::command]
+pub async fn doc_delete(
+    state: State<'_, AppState>,
+    namespace: String,
+    name: String,
+) -> Result<bool> {
+    state.0.docs().delete(&namespace, &name).await
+}
+
+#[tauri::command]
+pub async fn doc_verify(state: State<'_, AppState>, namespace: String, name: String) -> Result<()> {
+    state.0.docs().verify(&namespace, &name).await
+}
+
+#[tauri::command]
+pub async fn doc_list(
+    state: State<'_, AppState>,
+    namespace: String,
     query: Option<ListQuery>,
-) -> Result<Page<Entity>> {
-    state.0.db().list(&query.unwrap_or_default()).await
+) -> Result<Page<Document>> {
+    state
+        .0
+        .docs()
+        .list(&namespace, &query.unwrap_or_default())
+        .await
 }
 
 #[tauri::command]
-pub async fn entity_search(
+pub async fn doc_search(
     state: State<'_, AppState>,
+    namespace: String,
     text: String,
     query: Option<ListQuery>,
 ) -> Result<Page<SearchHit>> {
-    state.0.db().search(&text, &query.unwrap_or_default()).await
+    state
+        .0
+        .docs()
+        .search(&namespace, &text, &query.unwrap_or_default())
+        .await
 }
 
 // ----- llm ---------------------------------------------------------------

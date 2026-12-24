@@ -1,6 +1,6 @@
 [package]
 name = "app-surface"
-description = "The service traits and types of the template app: Manager, DBManager, LLMManager, TranscriptionManager"
+description = "The service traits and types of action-x: Manager, DocManager, LLMManager, TranscriptionManager"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

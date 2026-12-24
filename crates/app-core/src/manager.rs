@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 
 pub use app_surface::Manager;
 
-use crate::db::{DBManager, LocalDBManager};
+use crate::docs::{DocManager, LocalDocManager};
 use crate::llm::{LLMManager, UnavailableLLM};
 use crate::transcription::{TranscriptionManager, UnavailableTranscriber};
 use crate::Result;
@@ -48,7 +48,7 @@ impl ManagerConfig {
 
 /// [`Manager`] with every service running in this process.
 pub struct LocalManager {
-    db: Arc<dyn DBManager>,
+    docs: Arc<dyn DocManager>,
     llm: Arc<dyn LLMManager>,
     transcription: Arc<dyn TranscriptionManager>,
 }
@@ -59,7 +59,7 @@ impl LocalManager {
     /// open; use `wait_ready` or `status` on the sub-managers to follow them.
     /// Must be called inside a tokio runtime.
     pub async fn start(config: ManagerConfig) -> Result<Self> {
-        let db: Arc<dyn DBManager> = Arc::new(LocalDBManager::open(&config.db_path).await?);
+        let docs: Arc<dyn DocManager> = Arc::new(LocalDocManager::open(&config.db_path).await?);
 
         #[cfg(feature = "llm")]
         let llm: Arc<dyn LLMManager> = match config.llm {
@@ -81,17 +81,17 @@ impl LocalManager {
             "built without the `transcription` feature".into(),
         ));
 
-        Ok(Self::from_parts(db, llm, transcription))
+        Ok(Self::from_parts(docs, llm, transcription))
     }
 
     /// Assemble a manager from any implementations (local, remote or fakes).
     pub fn from_parts(
-        db: Arc<dyn DBManager>,
+        docs: Arc<dyn DocManager>,
         llm: Arc<dyn LLMManager>,
         transcription: Arc<dyn TranscriptionManager>,
     ) -> Self {
         Self {
-            db,
+            docs,
             llm,
             transcription,
         }
@@ -99,8 +99,8 @@ impl LocalManager {
 }
 
 impl Manager for LocalManager {
-    fn db(&self) -> Arc<dyn DBManager> {
-        self.db.clone()
+    fn docs(&self) -> Arc<dyn DocManager> {
+        self.docs.clone()
     }
 
     fn llm(&self) -> Arc<dyn LLMManager> {
