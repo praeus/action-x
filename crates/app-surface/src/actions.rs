@@ -22,16 +22,22 @@ pub struct ActionSpec {
     /// JSON Schema of the result, or `None` if the action returns nothing.
     #[serde(default)]
     pub output_schema: Option<Value>,
+    /// When the action was created, in Unix time in milliseconds, as given by
+    /// whoever supplies it. This is not when it was registered, which happens on
+    /// every start.
+    #[serde(default)]
+    pub created_at: Option<i64>,
 }
 
 impl ActionSpec {
-    /// A spec with no phrases and no result.
+    /// A spec with no phrases, result or creation time.
     pub fn new(description: impl Into<String>, input_schema: Value) -> Self {
         Self {
             description: description.into(),
             phrases: Vec::new(),
             input_schema,
             output_schema: None,
+            created_at: None,
         }
     }
 
@@ -42,6 +48,12 @@ impl ActionSpec {
 
     pub fn output(mut self, schema: Value) -> Self {
         self.output_schema = Some(schema);
+        self
+    }
+
+    /// Set the creation time, in Unix time in milliseconds.
+    pub fn created_at(mut self, created_at: i64) -> Self {
+        self.created_at = Some(created_at);
         self
     }
 }
@@ -112,6 +124,8 @@ pub enum MatchWords {
 pub enum ActionSortKey {
     Namespace,
     Name,
+    /// Creation time. Actions without one come last in either direction.
+    CreatedAt,
     /// Search relevance, best first when ascending. Only valid for search.
     Rank,
 }
