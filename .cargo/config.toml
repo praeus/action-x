@@ -1,0 +1,17 @@
+# Windows: link the C runtime statically (/MT) everywhere. sherpa-onnx's
+# prebuilt static libraries use /MT, so llama.cpp and Rust must match; it also
+# means no onnxruntime/sherpa DLLs to ship (and no clash with the old
+# onnxruntime.dll in System32) and no VC++ redistributable to install.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
+
+[target.aarch64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
+
+[env]
+# Makes llama-cpp-sys-2 build llama.cpp with the static CRT (ignored elsewhere).
+LLAMA_STATIC_CRT = "1"
+# llama-cpp-sys-2 forwards CMAKE_* variables to CMake; without this CMake's
+# default runtime (/MD) wins over the /MT flag above.
+CMAKE_MSVC_RUNTIME_LIBRARY = "MultiThreaded"
+CMAKE_POLICY_DEFAULT_CMP0091 = "NEW"

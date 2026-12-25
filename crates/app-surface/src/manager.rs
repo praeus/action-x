@@ -1,0 +1,13 @@
+use std::sync::Arc;
+
+use crate::{DocManager, LLMManager, TranscriptionManager};
+
+/// Entry point to every service.
+///
+/// Today's implementation is [`LocalManager`]; a client that forwards to a
+/// remote service can implement the same traits later.
+pub trait Manager: Send + Sync {
+    fn docs(&self) -> Arc<dyn DocManager>;
+    fn llm(&self) -> Arc<dyn LLMManager>;
+    fn transcription(&self) -> Arc<dyn TranscriptionManager>;
+}

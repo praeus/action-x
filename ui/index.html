@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Action X</title>
+    <style>
+      body { font-family: system-ui, sans-serif; margin: 2rem; }
+      code { background: #8882; padding: 0 0.25em; border-radius: 3px; }
+    </style>
+  </head>
+  <body>
+    <h1>Action X</h1>
+    <p>Placeholder UI. The services are exposed as Tauri commands; see the README.</p>
+    <p>LLM: <code id="llm">…</code> · Transcription: <code id="asr">…</code></p>
+    <script>
+      const invoke = window.__TAURI__?.core?.invoke;
+      async function poll() {
+        if (!invoke) return;
+        const show = (s) => s.state + (s.state === "downloading" && s.total
+          ? ` ${Math.round((100 * s.downloaded) / s.total)}%` : "");
+        document.getElementById("llm").textContent = show(await invoke("llm_status"));
+        document.getElementById("asr").textContent = show(await invoke("transcription_status"));
+        setTimeout(poll, 1000);
+      }
+      poll();
+    </script>
+  </body>
+</html>
