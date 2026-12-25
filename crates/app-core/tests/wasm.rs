@@ -608,7 +608,7 @@ impl Plugin for Vault {
 async fn a_plugin_cannot_pose_as_one_compiled_into_the_app() {
     let dir = tempfile::tempdir().unwrap();
     // The one it imitates is not listed, so it is not loaded.
-    write_probe(&dir.path().join("plugins/listed"), "vault", false, &["count"]);
+    write_probe(&dir.path().join("plugins/listed"), "vault", &["count"]);
     write_json(
         &dir.path().join("plugins/plugins.json"),
         json!({"plugins": [{"path": "listed"}]}),
@@ -634,7 +634,7 @@ async fn a_plugin_cannot_pose_as_one_compiled_into_the_app() {
 
     let source = dir.path().join("source");
     for name in ["vault", "Vault"] {
-        write_probe(&source, name, false, &["count"]);
+        write_probe(&source, name, &["count"]);
         let refused = plugins.install(&source, PluginSettings::default()).await;
         assert!(matches!(refused, Err(Error::AlreadyExists(_))), "{refused:?}");
     }
