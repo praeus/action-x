@@ -124,14 +124,14 @@ async fn add_is_all_or_nothing() {
 }
 
 #[tokio::test]
-async fn create_rejects_duplicates_within_a_namespace_only() {
+async fn the_same_name_can_be_used_in_several_namespaces() {
     let actions = registry().await;
-    let create = |namespace| actions.create(ActionDef::new(namespace, "send_mail", send_mail()));
+    let def = |namespace| ActionDef::new(namespace, "send_mail", send_mail());
     assert!(matches!(
-        create("gmail").await,
+        actions.add(vec![def("gmail")]).await,
         Err(Error::AlreadyExists(_))
     ));
-    assert_eq!(key(&create("work").await.unwrap()), "work/send_mail");
+    actions.add(vec![def("work")]).await.unwrap();
     let work = ActionQuery::new().namespace("work");
     assert_eq!(found(&actions, "email", &work).await, ["work/send_mail"]);
 }
@@ -163,14 +163,14 @@ async fn invalid_specs_and_configs_are_rejected() {
     ];
     for (spec, kind) in specs {
         let error = actions
-            .create(ActionDef::new("gmail", "x", spec.clone()))
+            .add(vec![ActionDef::new("gmail", "x", spec.clone())])
             .await
             .unwrap_err();
         assert_eq!(error.kind(), kind, "{spec:?}");
     }
     let def = ActionDef::new("gmail", "x", send_mail()).config(json!([1]));
     assert!(matches!(
-        actions.create(def).await,
+        actions.add(vec![def]).await,
         Err(Error::InvalidArgument(_))
     ));
     assert_eq!(actions.get("gmail", "x").await.unwrap(), None);
@@ -247,7 +247,6 @@ async fn global_and_malformed_names_are_rejected_everywhere() {
     for (namespace, name) in [("global", "x"), ("a b", "x"), ("", "x"), ("ok", "a.b")] {
         let def = ActionDef::new(namespace, name, send_mail());
         let mut errors = vec![
-            actions.create(def.clone()).await.err(),
             actions.add(vec![def]).await.err(),
             actions.get(namespace, name).await.err(),
             actions.get_config(namespace, name).await.err(),

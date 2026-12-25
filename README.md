@@ -114,7 +114,7 @@ be self-contained: a `$ref` can only point inside the same schema.
 
 | | |
 |---|---|
-| Registering | `create`, `add` (a set of actions, all or none) |
+| Registering | `add` (one or more actions, all or none) |
 | Schemas and metadata | `get` |
 | Config | `get_config` |
 | Queries | `list` and `search`, both with an `ActionQuery`: namespace, allowed actions, sort, offset/limit paging with a total count |

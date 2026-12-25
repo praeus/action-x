@@ -75,13 +75,6 @@ impl LocalActionManager {
 
 #[async_trait]
 impl ActionManager for LocalActionManager {
-    async fn create(&self, def: ActionDef) -> Result<Action> {
-        check(&def)?;
-        let conn = self.conn.lock().await;
-        insert(&conn, &def).await?;
-        Ok(def.action)
-    }
-
     async fn add(&self, actions: Vec<ActionDef>) -> Result<()> {
         for def in &actions {
             check(def)?;
