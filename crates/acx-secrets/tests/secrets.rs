@@ -1,8 +1,8 @@
 use std::sync::Arc;
 
+use acx_core::Error;
 use acx_secrets::{KeyringStore, MemoryStore, SecretStore, SecretsPlugin};
 use acx_testing::Harness;
-use app_core::Error;
 use serde_json::{json, Value};
 
 #[tokio::test]

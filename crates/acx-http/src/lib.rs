@@ -9,8 +9,8 @@ use std::fmt;
 use std::sync::Mutex;
 use std::time::Duration;
 
-use app_surface::plugins::parse_input;
-use app_surface::{AllowedHosts, Error, ExecContext, Plugin, PluginAction, PluginConfig, Result};
+use acx_surface::plugins::parse_input;
+use acx_surface::{AllowedHosts, Error, ExecContext, Plugin, PluginAction, PluginConfig, Result};
 use async_trait::async_trait;
 use base64::prelude::{Engine as _, BASE64_STANDARD};
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue, CONTENT_TYPE};

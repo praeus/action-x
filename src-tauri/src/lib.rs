@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use acx_env::EnvStore;
 use acx_secrets::{KeyringStore, SecretStore};
-use app_core::{Folders, LocalManager, Manager, ManagerConfig};
+use acx_core::{Folders, LocalManager, Manager, ManagerConfig};
 use tauri::Manager as _;
 
 /// Shared with every command.

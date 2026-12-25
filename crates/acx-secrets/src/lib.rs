@@ -13,8 +13,8 @@ mod memory;
 
 use std::sync::Arc;
 
-use app_surface::plugins::parse_input;
-use app_surface::{Error, ExecContext, Plugin, PluginAction, PluginConfig, Result};
+use acx_surface::plugins::parse_input;
+use acx_surface::{Error, ExecContext, Plugin, PluginAction, PluginConfig, Result};
 use async_trait::async_trait;
 use schemars::JsonSchema;
 use serde::Deserialize;

@@ -1,15 +1,15 @@
-//! The plugins from the `acx-*` crates.
+//! The plugins that have their own crates.
 
 use std::sync::Arc;
 
 use acx_browser::{BrowserPlugin, UnavailableBrowser};
+use acx_core::{Manager, Plugin};
 use acx_env::{EnvPlugin, EnvStore};
 use acx_forms::{FormsPlugin, UnavailableForms};
 use acx_http::HttpPlugin;
 use acx_llm::LlmPlugin;
 use acx_secrets::{SecretStore, SecretsPlugin};
 use acx_transcription::TranscriptionPlugin;
-use app_core::{Manager, Plugin};
 
 /// The plugins that the first start lists in `plugins.json`, so that they are on
 /// unless the user removes them: all of [`internal`].

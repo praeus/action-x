@@ -1,0 +1,65 @@
+[package]
+name = "acx-core"
+description = "The services of action-x: document store + search, LLM and transcription"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[features]
+default = ["llm", "transcription", "wasm"]
+# Local LLM backed by llama.cpp.
+llm = ["dep:llama-cpp-2"]
+# Local speech-to-text backed by sherpa-onnx + SenseVoice.
+transcription = ["dep:sherpa-onnx"]
+# Plugins in WASM components, run by Wasmtime, and installing them.
+wasm = ["dep:bytes", "dep:time", "dep:wasmtime", "dep:wasmtime-wasi", "dep:zip"]
+
+[dependencies]
+acx-surface = { workspace = true, features = ["libsql", "schemars"] }
+async-trait.workspace = true
+futures.workspace = true
+schemars.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+
+libsql = { version = "0.10", default-features = false, features = ["core"] }
+jsonschema = { version = "0.66", default-features = false }
+json-patch = "4"
+uuid = { version = "1", features = ["v4"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "stream"] }
+tokio-stream = "0.1"
+
+hound = "3.5"
+# Static on desktop (see .cargo/config.toml for the Windows CRT setting);
+# always shared on Android, where its .so files are copied into jniLibs.
+sherpa-onnx = { version = "2.0", optional = true }
+llama-cpp-2 = { version = "0.1.161", optional = true, default-features = false }
+
+bytes = { version = "1", optional = true }
+time = { version = "0.3", optional = true, features = ["formatting", "macros"] }
+wasmtime = { version = "52", optional = true, default-features = false, features = ["async", "component-model", "cranelift", "parallel-compilation", "runtime", "std"] }
+wasmtime-wasi = { version = "52", optional = true, default-features = false, features = ["p2"] }
+zip = { version = "9.9", optional = true, default-features = false, features = ["deflate"] }
+
+[target.'cfg(target_os = "android")'.dependencies]
+# libc++_shared.so is packaged next to the app's native libraries (see the
+# Tauri crate's build.rs); sherpa-onnx's prebuilt Android libraries need it too.
+llama-cpp-2 = { version = "0.1.161", optional = true, default-features = false, features = ["android-shared-stdcxx"] }
+
+[dev-dependencies]
+tempfile = "3"
+tokio = { workspace = true, features = ["test-util"] }
+
+[[example]]
+name = "prompt"
+required-features = ["llm"]
+
+[[example]]
+name = "package_plugin"
+required-features = ["wasm"]
+
+[[test]]
+name = "wasm"
+required-features = ["wasm"]

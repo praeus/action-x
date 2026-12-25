@@ -1,8 +1,8 @@
 use std::sync::{Arc, Mutex};
 
 use acx_browser::{BrowserHost, BrowserPlugin, Page, UnavailableBrowser};
+use acx_core::Result;
 use acx_testing::Harness;
-use app_core::Result;
 use async_trait::async_trait;
 use serde_json::{json, Value};
 

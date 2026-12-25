@@ -1,8 +1,8 @@
 use std::sync::Arc;
 
+use acx_core::{GenerateOptions, LLMManager, ModelStatus, Result, TokenStream, UnavailableLLM};
 use acx_llm::LlmPlugin;
 use acx_testing::Harness;
-use app_core::{GenerateOptions, LLMManager, ModelStatus, Result, TokenStream, UnavailableLLM};
 use async_trait::async_trait;
 use serde_json::json;
 

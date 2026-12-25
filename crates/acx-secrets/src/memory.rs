@@ -1,8 +1,8 @@
 use std::collections::BTreeMap;
 use std::sync::Mutex;
 
-use app_surface::name::{validate_name, validate_namespace};
-use app_surface::Result;
+use acx_surface::name::{validate_name, validate_namespace};
+use acx_surface::Result;
 use async_trait::async_trait;
 
 use crate::SecretStore;

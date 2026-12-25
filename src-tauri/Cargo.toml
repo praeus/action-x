@@ -22,7 +22,7 @@ acx-http.workspace = true
 acx-llm.workspace = true
 acx-secrets.workspace = true
 acx-transcription.workspace = true
-app-core = { workspace = true, features = ["llm", "transcription", "wasm"] }
+acx-core = { workspace = true, features = ["llm", "transcription", "wasm"] }
 serde.workspace = true
 serde_json.workspace = true
 tauri = { version = "2", features = [] }

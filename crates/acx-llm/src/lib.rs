@@ -2,8 +2,8 @@
 
 use std::sync::Arc;
 
-use app_surface::plugins::parse_input;
-use app_surface::{
+use acx_surface::plugins::parse_input;
+use acx_surface::{
     Error, ExecContext, GenerateOptions, LLMManager, ModelStatus, Plugin, PluginAction,
     PluginConfig, Result,
 };

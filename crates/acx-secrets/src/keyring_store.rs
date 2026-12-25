@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
-use app_surface::name::{validate_name, validate_namespace};
-use app_surface::{Error, Result};
+use acx_surface::name::{validate_name, validate_namespace};
+use acx_surface::{Error, Result};
 use async_trait::async_trait;
 use tokio::sync::Mutex;
 

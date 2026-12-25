@@ -6,7 +6,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
-app-surface = { workspace = true, features = ["schemars"] }
+acx-surface = { workspace = true, features = ["schemars"] }
 async-trait.workspace = true
 schemars.workspace = true
 serde.workspace = true
@@ -15,5 +15,5 @@ tokio.workspace = true
 
 [dev-dependencies]
 acx-testing.workspace = true
-app-core.workspace = true
+acx-core.workspace = true
 tempfile = "3"

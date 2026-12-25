@@ -1,6 +1,6 @@
+use acx_core::PluginSettings;
 use acx_http::HttpPlugin;
 use acx_testing::Harness;
-use app_core::PluginSettings;
 use serde_json::{json, Value};
 use wiremock::matchers::{body_json, body_string, header, method, path, query_param};
 use wiremock::{Mock, MockServer, ResponseTemplate};

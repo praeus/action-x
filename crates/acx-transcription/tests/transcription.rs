@@ -1,8 +1,8 @@
 use std::sync::Arc;
 
+use acx_core::{AudioClip, ModelStatus, Result, Transcript, TranscriptionManager};
 use acx_testing::Harness;
 use acx_transcription::TranscriptionPlugin;
-use app_core::{AudioClip, ModelStatus, Result, Transcript, TranscriptionManager};
 use async_trait::async_trait;
 use serde_json::json;
 

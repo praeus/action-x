@@ -1,9 +1,9 @@
-//! Runs a plugin's actions the way the app does, for the tests of the `acx-*`
-//! crates.
+//! Runs a plugin's actions the way the app does, for the tests of the
+//! plugin crates.
 
 use std::sync::Arc;
 
-use app_core::{
+use acx_core::{
     ActionSpec, AllowedActions, AllowedHosts, ExecContext, LocalActionManager, LocalPluginManager,
     Plugin, PluginAction, PluginConfig, PluginManager, PluginSettings, Result,
 };

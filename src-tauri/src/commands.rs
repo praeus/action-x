@@ -1,4 +1,4 @@
-//! Tauri commands: a thin layer over the [`app_core::Manager`] traits.
+//! Tauri commands: a thin layer over the [`acx_core::Manager`] traits.
 //!
 //! Arguments arrive camelCased from JavaScript (`invoke("doc_get_field",
 //! { namespace, name, path })`); errors are `{ kind, message, details }` objects.
@@ -6,7 +6,7 @@
 use std::path::PathBuf;
 
 use acx_env::Variables;
-use app_core::{
+use acx_core::{
     Action, ActionHit, ActionQuery, AllowedActions, AllowedHosts, AudioClip, Document, GenerateOptions, ListQuery, ModelStatus, Page, PluginInfo,
     PluginSettings, Scope, SearchHit, Transcript,
 };
@@ -18,7 +18,7 @@ use tauri::State;
 
 use crate::{AppState, Env, Secrets};
 
-type Result<T> = std::result::Result<T, app_core::Error>;
+type Result<T> = std::result::Result<T, acx_core::Error>;
 
 // ----- schemas -----------------------------------------------------------
 
@@ -395,7 +395,7 @@ pub async fn llm_prompt(
 #[serde(tag = "event", content = "data", rename_all = "snake_case")]
 pub enum StreamEvent {
     Token(String),
-    Error(app_core::Error),
+    Error(acx_core::Error),
     Done,
 }
 

@@ -4,8 +4,8 @@ use std::io::{ErrorKind, Write};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
-use app_surface::name::{validate_name, validate_namespace};
-use app_surface::{Error, Result};
+use acx_surface::name::{validate_name, validate_namespace};
+use acx_surface::{Error, Result};
 
 /// Variables by name.
 pub type Variables = BTreeMap<String, String>;

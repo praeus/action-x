@@ -16,10 +16,10 @@ The project started as a copy of
 ## Layout
 
 ```
-crates/app-surface/   the service surface: Manager, DocManager, ActionManager,
+crates/acx-surface/   the service surface: Manager, DocManager, ActionManager,
                       PluginManager, LLMManager, TranscriptionManager traits, their types and Error
                       (no native deps; share this with UIs, clients, other crates)
-crates/app-core/      local implementations (no Tauri dependency); re-exports the surface
+crates/acx-core/      local implementations (no Tauri dependency); re-exports the surface
   src/manager.rs      LocalManager + ManagerConfig
   src/docs/           LocalDocManager (libSQL), field paths
   src/actions/        LocalActionManager (in-memory libSQL)
@@ -33,7 +33,7 @@ crates/app-core/      local implementations (no Tauri dependency); re-exports th
                       manager tests
 wit/plugin.wit        the interfaces between the app and WASM plugins
 plugins/hello/        a sample WASM plugin
-crates/acx-*/         more plugins, a crate each (see "Plugin crates")
+crates/acx-*/         the others are plugins, a crate each (see "Plugin crates")
 crates/acx-testing/   runs a plugin as the app would, for the tests of those crates
 src-tauri/            the Tauri app: starts LocalManager, exposes it as commands
   gen/android/        generated Android project (`tauri android init`)
@@ -42,11 +42,11 @@ ui/                   placeholder frontend (static HTML)
 
 ## Services
 
-The traits live in `app-surface`, which depends only on serde, futures,
+The traits live in `acx-surface`, which depends only on serde, futures,
 async-trait, thiserror and hound, so code outside the core (a UI crate, a
 remote client, another service) can use them without pulling in libSQL,
-llama.cpp or onnxruntime. `app-core` implements them and re-exports the whole
-surface, so `app_core::DocManager` and `app_surface::DocManager` are the same
+llama.cpp or onnxruntime. `acx-core` implements them and re-exports the whole
+surface, so `acx_core::DocManager` and `acx_surface::DocManager` are the same
 trait.
 
 Everything is reached through `Manager`, whose sub-managers are trait objects:
@@ -172,7 +172,7 @@ Two plugins are always loaded, and surface a manager each:
 | `actions` | `get`, `list`, `search` |
 
 To write a plugin, implement `Plugin`: `get_config` returns its name and actions,
-and `exec` runs one by name. With the `schemars` feature of `app-surface`,
+and `exec` runs one by name. With the `schemars` feature of `acx-surface`,
 `input_schema` and `output_schema` generate an action's schemas from Rust types.
 
 ```rust
@@ -300,7 +300,7 @@ To package the sample, or your own plugin with the same layout, and install it:
 
 ```
 rustup target add wasm32-wasip2
-cargo run -p app-core --no-default-features --features wasm --example package_plugin -- plugins/hello
+cargo run -p acx-core --no-default-features --features wasm --example package_plugin -- plugins/hello
 ```
 
 ```js
@@ -310,7 +310,7 @@ await invoke("plugin_exec", { plugin: "hello", action: "greet", input: { name: "
 
 ### Plugin crates
 
-A plugin can live in its own crate, which needs only `app-surface` (with
+A plugin can live in its own crate, which needs only `acx-surface` (with
 `schemars`). To add one to the app, return it from `internal` in
 `src-tauri/src/plugins.rs`. It loads if `plugins.json` lists
 it, as in `{ "internal": "http" }`. Add it to `STANDARD` there too, for new
@@ -418,15 +418,15 @@ npm run tauri android build -- --target aarch64 --apk  # Android
 ## Tests
 
 ```
-cargo test -p app-core                       # fast tests (no model downloads)
-cargo test -p app-core -- --include-ignored  # also the model tests
+cargo test -p acx-core                       # fast tests (no model downloads)
+cargo test -p acx-core -- --include-ignored  # also the model tests
 cargo test -p acx-http                       # likewise for the other plugin crates
 cargo test -p acx-secrets -- --ignored       # writes to the real credential store
-cargo test -p app-core --no-default-features # documents, actions and plugins only, no native ML deps
-cargo test -p app-core --no-default-features --features wasm # also WASM plugins
+cargo test -p acx-core --no-default-features # documents, actions and plugins only, no native ML deps
+cargo test -p acx-core --no-default-features --features wasm # also WASM plugins
 ```
 
 The WASM tests build two plugins, which needs `rustup target add wasm32-wasip2`.
 
 The model tests download ~730 MB into `target/test-models` once (override
-with `APP_CORE_MODEL_DIR`).
+with `ACX_CORE_MODEL_DIR`).
