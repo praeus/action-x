@@ -220,11 +220,8 @@ pub struct ActionHit {
 /// Once registered, an action does not change.
 #[async_trait]
 pub trait ActionManager: Send + Sync {
-    /// Register one action. Fails with `AlreadyExists` if its namespace already
-    /// has the name.
-    async fn create(&self, action: ActionDef) -> Result<Action>;
     /// Register a set of actions: all of them, or none if any is invalid or
-    /// already exists.
+    /// its namespace already has the name.
     async fn add(&self, actions: Vec<ActionDef>) -> Result<()>;
     /// The schemas and metadata of an action, without its config.
     async fn get(&self, namespace: &str, name: &str) -> Result<Option<Action>>;
