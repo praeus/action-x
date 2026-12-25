@@ -597,3 +597,23 @@ async fn schemas_can_be_read_but_not_changed() {
         );
     }
 }
+
+#[tokio::test]
+async fn a_plugins_created_dates_are_kept_and_sort_its_actions() {
+    let app = App::new().await;
+    let mut sample = Arc::into_inner(Sample::new("gmail")).unwrap();
+    sample.actions.truncate(2); // `run` and `double`
+    sample.actions[0].spec.created_at = Some(1);
+    sample.actions[1].spec.created_at = Some(i64::MAX);
+    let settings = PluginSettings::default();
+    app.plugins.load(Arc::new(sample), settings).await.unwrap();
+
+    let query = json!({"query": {"sort": [{"key": "created_at", "direction": "desc"}]}});
+    let page = app.ui("actions/list", query).await.unwrap();
+    let sorted = keys(&page);
+    assert_eq!(sorted.first().unwrap(), "gmail/double");
+    assert_eq!(sorted.last().unwrap(), "gmail/run");
+    // Built-in actions all have one.
+    let items = page["items"].as_array().unwrap();
+    assert!(items.iter().all(|action| action["created_at"].is_i64()));
+}

@@ -34,10 +34,14 @@ pub async fn load_builtin(
         .await
 }
 
+/// When the first built-in actions were created: 2026-12-25 UTC, in Unix
+/// milliseconds. An action added later should set its own `spec.created_at`.
+const FIRST_CREATED_AT: i64 = 1_798_156_800_000;
+
 /// An action that takes an `I` and returns nothing.
 fn action<I: JsonSchema>(name: &str, description: &str, phrases: &[&str]) -> PluginAction {
     let spec = phrases.iter().fold(
-        ActionSpec::new(description, input_schema::<I>()),
+        ActionSpec::new(description, input_schema::<I>()).created_at(FIRST_CREATED_AT),
         |spec, phrase| spec.phrase(*phrase),
     );
     PluginAction::new(name, spec)
