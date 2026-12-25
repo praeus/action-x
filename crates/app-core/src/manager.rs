@@ -7,9 +7,10 @@ use serde::{Deserialize, Serialize};
 
 pub use app_surface::Manager;
 
-use crate::actions::{ActionDef, ActionManager, LocalActionManager};
+use crate::actions::{ActionManager, LocalActionManager};
 use crate::docs::{DocManager, LocalDocManager};
 use crate::llm::{LLMManager, UnavailableLLM};
+use crate::plugins::{load_builtin, LocalPluginManager, PluginManager};
 use crate::transcription::{TranscriptionManager, UnavailableTranscriber};
 use crate::Result;
 
@@ -51,6 +52,7 @@ impl ManagerConfig {
 pub struct LocalManager {
     docs: Arc<dyn DocManager>,
     actions: Arc<dyn ActionManager>,
+    plugins: Arc<dyn PluginManager>,
     llm: Arc<dyn LLMManager>,
     transcription: Arc<dyn TranscriptionManager>,
 }
@@ -59,12 +61,14 @@ impl LocalManager {
     /// Open the database and start the model services. Models download and
     /// load in the background, so this returns as soon as the database is
     /// open; use `wait_ready` or `status` on the sub-managers to follow them.
-    /// `actions` fills the action registry; if any is invalid or listed twice,
-    /// starting fails.
+    /// The built-in plugins are loaded; load others through
+    /// [`Manager::plugins`].
     /// Must be called inside a tokio runtime.
-    pub async fn start(config: ManagerConfig, actions: Vec<ActionDef>) -> Result<Self> {
+    pub async fn start(config: ManagerConfig) -> Result<Self> {
         let docs: Arc<dyn DocManager> = Arc::new(LocalDocManager::open(&config.db_path).await?);
-        let actions: Arc<dyn ActionManager> = Arc::new(LocalActionManager::open(actions).await?);
+        let actions: Arc<dyn ActionManager> = Arc::new(LocalActionManager::open(Vec::new()).await?);
+        let plugins: Arc<dyn PluginManager> = Arc::new(LocalPluginManager::new(actions.clone()));
+        load_builtin(&*plugins, docs.clone(), actions.clone()).await?;
 
         #[cfg(feature = "llm")]
         let llm: Arc<dyn LLMManager> = match config.llm {
@@ -86,19 +90,22 @@ impl LocalManager {
             "built without the `transcription` feature".into(),
         ));
 
-        Ok(Self::from_parts(docs, actions, llm, transcription))
+        Ok(Self::from_parts(docs, actions, plugins, llm, transcription))
     }
 
     /// Assemble a manager from any implementations (local, remote or fakes).
+    /// Loads no plugins: see [`load_builtin`].
     pub fn from_parts(
         docs: Arc<dyn DocManager>,
         actions: Arc<dyn ActionManager>,
+        plugins: Arc<dyn PluginManager>,
         llm: Arc<dyn LLMManager>,
         transcription: Arc<dyn TranscriptionManager>,
     ) -> Self {
         Self {
             docs,
             actions,
+            plugins,
             llm,
             transcription,
         }
@@ -112,6 +119,10 @@ impl Manager for LocalManager {
 
     fn actions(&self) -> Arc<dyn ActionManager> {
         self.actions.clone()
+    }
+
+    fn plugins(&self) -> Arc<dyn PluginManager> {
+        self.plugins.clone()
     }
 
     fn llm(&self) -> Arc<dyn LLMManager> {

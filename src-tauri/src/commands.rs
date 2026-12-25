@@ -9,7 +9,7 @@ use app_core::{
 };
 use futures::StreamExt;
 use serde::Serialize;
-use serde_json::Value;
+use serde_json::{json, Value};
 use tauri::ipc::Channel;
 use tauri::State;
 
@@ -266,6 +266,26 @@ pub async fn action_search(
         .actions()
         .search(&text, &query.unwrap_or_default())
         .await
+}
+
+// ----- plugins -----------------------------------------------------------
+
+#[tauri::command]
+pub async fn plugin_list(state: State<'_, AppState>) -> Result<Vec<String>> {
+    state.0.plugins().list().await
+}
+
+/// Run any action. `docs` actions run this way use the namespace `docs`; the
+/// `doc_*` commands reach any. `input` defaults to no parameters.
+#[tauri::command]
+pub async fn plugin_exec(
+    state: State<'_, AppState>,
+    plugin: String,
+    action: String,
+    input: Option<Value>,
+) -> Result<Value> {
+    let input = input.unwrap_or_else(|| json!({}));
+    state.0.plugins().exec(&plugin, &action, input).await
 }
 
 // ----- llm ---------------------------------------------------------------

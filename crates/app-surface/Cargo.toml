@@ -1,6 +1,6 @@
 [package]
 name = "app-surface"
-description = "The service traits and types of action-x: Manager, DocManager, LLMManager, TranscriptionManager"
+description = "The service traits and types of action-x: Manager, DocManager, ActionManager, PluginManager, LLMManager, TranscriptionManager"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -10,6 +10,9 @@ license.workspace = true
 [features]
 # `From<libsql::Error> for Error`, for implementations built on libSQL.
 libsql = ["dep:libsql"]
+# `JsonSchema` for the document and action types, and helpers that generate an
+# action's schemas from Rust types.
+schemars = ["dep:schemars"]
 
 [dependencies]
 async-trait.workspace = true
@@ -19,3 +22,4 @@ serde_json.workspace = true
 thiserror.workspace = true
 hound = "3.5"
 libsql = { version = "0.10", default-features = false, optional = true }
+schemars = { workspace = true, optional = true }

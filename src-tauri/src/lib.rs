@@ -26,9 +26,7 @@ pub fn run() {
             tracing::info!("data directory: {}", data_dir.display());
             let config = ManagerConfig::new(data_dir);
             // Opens the database; the models download and load in the background.
-            // No actions exist yet.
-            let actions = Vec::new();
-            let manager = tauri::async_runtime::block_on(LocalManager::start(config, actions))?;
+            let manager = tauri::async_runtime::block_on(LocalManager::start(config))?;
             app.manage(AppState(Arc::new(manager)));
             Ok(())
         })
@@ -52,6 +50,8 @@ pub fn run() {
             commands::action_get,
             commands::action_list,
             commands::action_search,
+            commands::plugin_list,
+            commands::plugin_exec,
             commands::llm_status,
             commands::llm_prompt,
             commands::llm_prompt_stream,
