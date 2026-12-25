@@ -58,6 +58,15 @@ pub enum Error {
     #[error("audio error: {0}")]
     Audio(String),
 
+    /// A plugin ran an action that its `allowed_actions` do not include.
+    #[error("not allowed: {0}")]
+    NotAllowed(String),
+
+    /// A plugin misbehaved, for example by returning something that its output
+    /// schema does not describe.
+    #[error("plugin error: {0}")]
+    Plugin(String),
+
     /// The service's background task is gone (shut down or panicked).
     #[error("service stopped: {0}")]
     ServiceStopped(&'static str),
@@ -92,6 +101,8 @@ impl Error {
             Error::Llm(_) => "llm",
             Error::Transcription(_) => "transcription",
             Error::Audio(_) => "audio",
+            Error::NotAllowed(_) => "not_allowed",
+            Error::Plugin(_) => "plugin",
             Error::ServiceStopped(_) => "service_stopped",
         }
     }

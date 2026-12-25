@@ -5,8 +5,8 @@ mod common;
 use std::sync::Arc;
 
 use app_core::{
-    actions::{ActionDef, ActionSpec, LocalActionManager}, docs::LocalDocManager, llm::UnavailableLLM, transcription::UnavailableTranscriber, AudioClip,
-    Error, GenerateOptions, ListQuery, LocalManager, Manager, ManagerConfig, ModelStatus, Scope,
+    actions::LocalActionManager, docs::LocalDocManager, llm::UnavailableLLM, transcription::UnavailableTranscriber, AudioClip,
+    Error, GenerateOptions, ListQuery, LocalManager, LocalPluginManager, Manager, ManagerConfig, ModelStatus, Scope,
 };
 use serde_json::json;
 
@@ -28,7 +28,7 @@ fn without_models(data_dir: &std::path::Path) -> ManagerConfig {
 async fn documents_work_through_the_manager() {
     let dir = tempfile::tempdir().unwrap();
     let manager: Arc<dyn Manager> =
-        Arc::new(LocalManager::start(without_models(dir.path()), Vec::new()).await.unwrap());
+        Arc::new(LocalManager::start(without_models(dir.path())).await.unwrap());
     assert!(dir.path().join("app.db").exists());
 
     let docs = manager.docs();
@@ -46,21 +46,25 @@ async fn documents_work_through_the_manager() {
 }
 
 #[tokio::test]
-async fn startup_actions_are_reachable_through_the_manager() {
+async fn built_in_plugins_run_through_the_manager() {
     let dir = tempfile::tempdir().unwrap();
-    let def = ActionDef::new("todos", "add_todo", ActionSpec::new("Add a todo", json!({"type": "object"})));
-    let manager = LocalManager::start(without_models(dir.path()), vec![def.clone()]).await.unwrap();
-    let action = manager.actions().get("todos", "add_todo").await.unwrap();
-    assert_eq!(action, Some(def.action.clone()));
+    let manager = LocalManager::start(without_models(dir.path()))
+        .await
+        .unwrap();
+    let plugins = manager.plugins();
+    assert_eq!(plugins.list().await.unwrap(), ["actions", "docs"]);
+    assert!(manager.actions().get("docs", "get").await.unwrap().is_some());
 
-    let twice = LocalManager::start(without_models(dir.path()), vec![def.clone(), def]).await;
-    assert!(matches!(twice.err(), Some(Error::AlreadyExists(_))));
+    let input = json!({"name": "n1", "contents": {"title": "Hi"}});
+    plugins.exec("notes", "docs", "create", input).await.unwrap();
+    let stored = manager.docs().get("notes", Scope::Namespace, "n1").await.unwrap();
+    assert_eq!(stored.unwrap().contents["title"], "Hi");
 }
 
 #[tokio::test]
 async fn disabled_models_fail_fast() {
     let dir = tempfile::tempdir().unwrap();
-    let manager = LocalManager::start(without_models(dir.path()), Vec::new())
+    let manager = LocalManager::start(without_models(dir.path()))
         .await
         .unwrap();
     assert!(matches!(
@@ -87,9 +91,11 @@ async fn disabled_models_fail_fast() {
 #[tokio::test]
 async fn parts_can_be_swapped() {
     // Any implementation of the traits plugs in, e.g. a future remote client.
+    let actions = Arc::new(LocalActionManager::open(Vec::new()).await.unwrap());
     let manager = LocalManager::from_parts(
         Arc::new(LocalDocManager::open_in_memory().await.unwrap()),
-        Arc::new(LocalActionManager::open(Vec::new()).await.unwrap()),
+        actions.clone(),
+        Arc::new(LocalPluginManager::new(actions)),
         Arc::new(UnavailableLLM("remote LLM offline".into())),
         Arc::new(UnavailableTranscriber("remote ASR offline".into())),
     );
@@ -120,7 +126,7 @@ fn all_services_start_and_answer() {
         // Reuse the models the other tests downloaded.
         config.llm.as_mut().unwrap().model_dir = common::model_dir();
         config.transcription.as_mut().unwrap().model_dir = common::model_dir();
-        let manager = LocalManager::start(config, Vec::new()).await.unwrap();
+        let manager = LocalManager::start(config).await.unwrap();
 
         let (llm, asr) = (manager.llm(), manager.transcription());
         let (llm_ready, asr_ready) = tokio::join!(llm.wait_ready(), asr.wait_ready());

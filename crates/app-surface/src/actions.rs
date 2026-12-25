@@ -6,10 +6,11 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::docs::{default_limit, DEFAULT_PAGE_SIZE};
-use crate::{Page, Result, SortDirection};
+use crate::{AllowedActions, Page, Result, SortDirection};
 
 /// What an action does and the parameters it takes.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 pub struct ActionSpec {
     /// What the action does. May not be blank.
     pub description: String,
@@ -49,6 +50,7 @@ impl ActionSpec {
 /// An action as callers see it. It has no config: see
 /// [`ActionManager::get_config`].
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 pub struct Action {
     /// The namespace the action belongs to. It is also the one whose documents
     /// the action will be able to use, besides the global ones.
@@ -95,6 +97,7 @@ impl ActionDef {
 
 /// Which words of a search an action must contain.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum MatchWords {
     /// All of them, the last one as a prefix, as in document search. Suits a
@@ -108,6 +111,7 @@ pub enum MatchWords {
 
 /// What to order actions by.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum ActionSortKey {
     Namespace,
@@ -117,6 +121,7 @@ pub enum ActionSortKey {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 pub struct ActionSort {
     pub key: ActionSortKey,
     #[serde(default)]
@@ -130,6 +135,9 @@ pub struct ActionQuery {
     /// Only actions of this namespace. `None`, the default, covers all.
     #[serde(default)]
     pub namespace: Option<String>,
+    /// Only actions this list allows. `None`, the default, covers all.
+    #[serde(default)]
+    pub allowed: Option<AllowedActions>,
     /// Which words must match. `match` in JSON. Ignored by listing.
     #[serde(default, rename = "match")]
     pub match_words: MatchWords,
@@ -148,6 +156,7 @@ impl Default for ActionQuery {
     fn default() -> Self {
         Self {
             namespace: None,
+            allowed: None,
             match_words: MatchWords::default(),
             sort: Vec::new(),
             limit: DEFAULT_PAGE_SIZE,
@@ -163,6 +172,11 @@ impl ActionQuery {
 
     pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
         self.namespace = Some(namespace.into());
+        self
+    }
+
+    pub fn allowed(mut self, allowed: AllowedActions) -> Self {
+        self.allowed = Some(allowed);
         self
     }
 
@@ -184,6 +198,7 @@ impl ActionQuery {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 pub struct ActionHit {
     pub action: Action,
     /// FTS5 bm25 score: lower is more relevant.
@@ -196,7 +211,8 @@ pub struct ActionHit {
 /// An action is identified by its namespace and name, which follow the rules of
 /// [`DocManager`](crate::DocManager). The namespace may not be `global`. Unlike
 /// documents, actions are not hidden by namespace: any action can be found from
-/// anywhere, and this registry does not check who is asking.
+/// anywhere, and this registry does not check who is asking. What a plugin may
+/// see is up to [`PluginManager`](crate::PluginManager).
 ///
 /// Schemas belong to their action and are unrelated to the named schemas of
 /// documents. They must be self-contained: a `$ref` can only point inside the
@@ -216,7 +232,8 @@ pub trait ActionManager: Send + Sync {
     async fn get(&self, namespace: &str, name: &str) -> Result<Option<Action>>;
     /// The config of an action; `None` if there is no such action.
     async fn get_config(&self, namespace: &str, name: &str) -> Result<Option<Value>>;
-    /// The actions of every namespace, or of [`ActionQuery::namespace`].
+    /// The actions of every namespace, narrowed by [`ActionQuery::namespace`] and
+    /// [`ActionQuery::allowed`].
     async fn list(&self, query: &ActionQuery) -> Result<Page<Action>>;
     /// Full-text search over the names, descriptions and phrases of the actions
     /// that [`ActionManager::list`] would cover. Matches in phrases count most,

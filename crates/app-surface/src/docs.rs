@@ -8,6 +8,7 @@ use crate::Result;
 
 /// A stored document.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 pub struct Document {
     /// The namespace holding the document; `global` for a global document.
     pub namespace: String,
@@ -25,6 +26,7 @@ pub struct Document {
 
 /// Where an operation on a single document looks for it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum Scope {
     /// The caller's own namespace.
@@ -36,6 +38,7 @@ pub enum Scope {
 
 /// Which documents a listing or search covers.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum ListScope {
     /// Only the caller's own namespace.
@@ -50,6 +53,7 @@ pub enum ListScope {
 
 /// How to compare a field in a [`FieldFilter`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum FilterOp {
     Eq,
@@ -68,6 +72,7 @@ pub enum FilterOp {
 
 /// Restrict a listing or search to documents whose field at `path` matches.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 pub struct FieldFilter {
     /// Field path: a JSON Pointer (`/address/city`, `/tags/0`) or the dotted
     /// shorthand (`address.city`, `tags.0`). Numeric segments index arrays.
@@ -89,6 +94,7 @@ impl FieldFilter {
 
 /// What to order results by.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum SortKey {
     Namespace,
@@ -102,6 +108,7 @@ pub enum SortKey {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum SortDirection {
     #[default]
@@ -110,6 +117,7 @@ pub enum SortDirection {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 pub struct Sort {
     pub key: SortKey,
     #[serde(default)]
@@ -142,6 +150,7 @@ pub(crate) fn default_limit() -> u32 {
 /// Filtering, sorting and pagination shared by [`DocManager::list`] and
 /// [`DocManager::search`].
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 pub struct ListQuery {
     /// The caller's namespace, the global one, or both (the default).
     #[serde(default)]
@@ -211,6 +220,7 @@ impl ListQuery {
 
 /// One page of results.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 pub struct Page<T> {
     pub items: Vec<T>,
     /// Number of matches across all pages.
@@ -226,6 +236,7 @@ impl<T> Page<T> {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 pub struct SearchHit {
     pub document: Document,
     /// FTS5 bm25 score: lower is more relevant.

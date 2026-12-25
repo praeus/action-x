@@ -1,7 +1,7 @@
 //! LocalActionManager: the action registry, its filters and its search.
 
 use app_core::{
-    Action, ActionDef, ActionManager, ActionQuery, ActionSortKey, ActionSpec, Error,
+    Action, ActionDef, ActionManager, ActionQuery, ActionSortKey, ActionSpec, AllowedActions, Error,
     LocalActionManager, MatchWords, Page, SortDirection,
 };
 use serde_json::{json, Value};
@@ -386,4 +386,38 @@ fn definitions_and_queries_have_plain_json() {
         serde_json::from_value::<ActionQuery>(json!({})).unwrap(),
         ActionQuery::new()
     );
+}
+
+#[tokio::test]
+async fn an_allow_list_limits_listing_and_search() {
+    let actions = registry().await;
+    let allow = |entries: &[&str]| ActionQuery::new().allowed(AllowedActions::parse(entries).unwrap());
+
+    let some = allow(&["gmail/*", "system/help", "reddit/nope", "absent/*"]);
+    assert_eq!(
+        listed(&actions, &some).await,
+        ["system/help", "gmail/read_mail", "gmail/send_mail"]
+    );
+    // Search text that also matches `reddit/send_message`.
+    let any = some.clone().match_words(MatchWords::Any);
+    let mut hits = found(&actions, "send", &any).await;
+    hits.sort();
+    assert_eq!(hits, ["gmail/send_mail", "system/help"]);
+
+    // Totals count only what is allowed, on every page.
+    let page = actions.list(&some.clone().page(2, 1)).await.unwrap();
+    assert_eq!((page.total, key(&page.items[0]).as_str()), (3, "gmail/send_mail"));
+
+    // Both filters apply, and an empty list allows nothing.
+    assert_eq!(listed(&actions, &some.namespace("system")).await, ["system/help"]);
+    assert!(listed(&actions, &allow(&[])).await.is_empty());
+}
+
+#[tokio::test]
+async fn an_allow_list_can_be_long() {
+    let actions = registry().await;
+    let mut entries: Vec<String> = (0..50_000).map(|i| format!("p{i}/x")).collect();
+    entries.push("gmail/send_mail".into());
+    let query = ActionQuery::new().allowed(AllowedActions::parse(entries).unwrap());
+    assert_eq!(listed(&actions, &query).await, ["gmail/send_mail"]);
 }

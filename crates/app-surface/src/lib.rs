@@ -1,12 +1,13 @@
 //! The service surface of action-x.
 //!
-//! Everything is reached through the [`Manager`] trait, which hands out four
+//! Everything is reached through the [`Manager`] trait, which hands out five
 //! sub-managers:
 //!
 //! * [`DocManager`]: JSON documents, segmented by namespace and validated against
 //!   JSON Schemas, with paginated listing and full-text search.
 //! * [`ActionManager`]: the registry of actions, with their parameter schemas,
 //!   metadata and config, segmented by namespace.
+//! * [`PluginManager`]: loads the plugins that implement actions, and runs them.
 //! * [`LLMManager`]: prompt a language model, whole or streamed.
 //! * [`TranscriptionManager`]: speech to text.
 //!
@@ -21,6 +22,7 @@ pub mod error;
 pub mod llm;
 pub mod manager;
 pub mod name;
+pub mod plugins;
 pub mod status;
 pub mod transcription;
 
@@ -36,5 +38,9 @@ pub use error::{Error, Result};
 pub use llm::{GenerateOptions, LLMManager, TokenStream, UnavailableLLM};
 pub use manager::Manager;
 pub use name::GLOBAL_NAMESPACE;
+pub use plugins::{
+    ActionRunner, AllowedAction, AllowedActions, ExecContext, Plugin, PluginAction, PluginConfig,
+    PluginManager, PluginSettings,
+};
 pub use status::ModelStatus;
 pub use transcription::{AudioClip, Transcript, TranscriptionManager, UnavailableTranscriber};

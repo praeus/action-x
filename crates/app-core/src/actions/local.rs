@@ -11,7 +11,7 @@ use super::{
 use crate::db::{count, fts_query, fts_query_any, is_constraint, page_size};
 use crate::name::{validate_name, validate_namespace};
 use crate::schema::compile;
-use crate::{Error, Page, Result, SortDirection};
+use crate::{AllowedAction, Error, Page, Result, SortDirection};
 
 const TABLES: &str = r#"
 CREATE TABLE action (
@@ -270,14 +270,32 @@ async fn insert(conn: &Connection, def: &ActionDef) -> Result<()> {
 }
 
 /// The WHERE condition for a query, and its parameters.
-fn filter(query: &ActionQuery) -> Result<(&'static str, Vec<SqlValue>)> {
-    match &query.namespace {
-        Some(namespace) => {
-            validate_namespace(namespace)?;
-            Ok(("a.namespace = ?", vec![SqlValue::Text(namespace.clone())]))
-        }
-        None => Ok(("true", Vec::new())),
+fn filter(query: &ActionQuery) -> Result<(String, Vec<SqlValue>)> {
+    let mut conditions = vec!["true"];
+    let mut params = Vec::new();
+    if let Some(namespace) = &query.namespace {
+        validate_namespace(namespace)?;
+        conditions.push("a.namespace = ?");
+        params.push(SqlValue::Text(namespace.clone()));
     }
+    if let Some(allowed) = &query.allowed {
+        // One parameter however long the list is: [[namespace, name or null], ...].
+        let entries: Vec<(&str, Option<&str>)> = allowed
+            .entries()
+            .iter()
+            .map(|entry| match entry {
+                AllowedAction::One { plugin, action } => (plugin.as_str(), Some(action.as_str())),
+                AllowedAction::AllOf { plugin } => (plugin.as_str(), None),
+            })
+            .collect();
+        conditions.push(
+            "EXISTS (SELECT 1 FROM json_each(?) AS e
+                     WHERE json_extract(e.value, '$[0]') = a.namespace
+                       AND coalesce(json_extract(e.value, '$[1]'), a.name) = a.name)",
+        );
+        params.push(SqlValue::Text(serde_json::to_string(&entries)?));
+    }
+    Ok((conditions.join(" AND "), params))
 }
 
 fn order_by(query: &ActionQuery, search: bool) -> Result<String> {

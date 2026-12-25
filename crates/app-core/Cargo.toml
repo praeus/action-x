@@ -13,9 +13,10 @@ llm = ["dep:llama-cpp-2"]
 transcription = ["dep:sherpa-onnx"]
 
 [dependencies]
-app-surface = { workspace = true, features = ["libsql"] }
+app-surface = { workspace = true, features = ["libsql", "schemars"] }
 async-trait.workspace = true
 futures.workspace = true
+schemars.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true

@@ -12,6 +12,7 @@ app-core = { path = "crates/app-core", default-features = false }
 app-surface = { path = "crates/app-surface" }
 async-trait = "0.1"
 futures = "0.3"
+schemars = "1.2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"
