@@ -235,46 +235,36 @@ pub async fn doc_search(
 
 // ----- actions -----------------------------------------------------------
 //
-// `namespace` and `scope` work as for documents. Config is not available here.
+// Actions of every namespace are visible; a query can filter by one. Config is
+// not available here.
 
 #[tauri::command]
 pub async fn action_get(
     state: State<'_, AppState>,
     namespace: String,
-    scope: Option<Scope>,
     name: String,
 ) -> Result<Option<Action>> {
-    state
-        .0
-        .actions()
-        .get(&namespace, scope.unwrap_or_default(), &name)
-        .await
+    state.0.actions().get(&namespace, &name).await
 }
 
 #[tauri::command]
 pub async fn action_list(
     state: State<'_, AppState>,
-    namespace: String,
     query: Option<ActionQuery>,
 ) -> Result<Page<Action>> {
-    state
-        .0
-        .actions()
-        .list(&namespace, &query.unwrap_or_default())
-        .await
+    state.0.actions().list(&query.unwrap_or_default()).await
 }
 
 #[tauri::command]
 pub async fn action_search(
     state: State<'_, AppState>,
-    namespace: String,
     text: String,
     query: Option<ActionQuery>,
 ) -> Result<Page<ActionHit>> {
     state
         .0
         .actions()
-        .search(&namespace, &text, &query.unwrap_or_default())
+        .search(&text, &query.unwrap_or_default())
         .await
 }
 

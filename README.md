@@ -5,8 +5,8 @@ desktop (Tauri 2), using local models for transcription and tooling. Planned
 integrations include Facebook, Gmail, Reddit and LiveJournal.
 
 What exists so far is the base: a namespaced document store with search
-(DocManager), a registry of actions (ActionManager), a local LLM (llama.cpp) and speech-to-text (sherpa-onnx +
-SenseVoice). Running actions, and choosing them from commands, comes next.
+(DocManager), a registry of actions (ActionManager), a local LLM (llama.cpp)
+and speech-to-text (sherpa-onnx + SenseVoice). Running actions, and choosing them from commands, comes next.
 
 The project started as a copy of
 [template-app](https://github.com/praeus/template-app).
@@ -40,7 +40,8 @@ surface, so `app_core::DocManager` and `app_surface::DocManager` are the same
 trait.
 
 Everything is reached through `Manager`, whose sub-managers are trait objects:
-`docs()` → `DocManager`, `actions()` → `ActionManager`, `llm()` → `LLMManager`, `transcription()` →
+`docs()` → `DocManager`, `actions()` → `ActionManager`, `llm()` →
+`LLMManager`, `transcription()` →
 `TranscriptionManager`. All methods are async (tokio). `LocalManager` runs
 them in-process; `LocalManager::from_parts` accepts any implementations, so a
 client for a remote service can replace a local one later.
@@ -92,8 +93,8 @@ connection, so concurrent `set_field`/`merge_upsert` calls never lose updates.
 Actions are functions with described parameters. ActionManager holds what is
 known about them; it does not run them yet. An action has:
 
-- a **namespace** and **name**, with the same rules and scopes as documents
-  (`Scope` for one action, `ListScope` for `list` and `search`)
+- a **namespace** and **name**, with the same naming rules as documents; the
+  namespace may not be `global`
 - a **description** and sample **phrases** that ask for it
 - an **input schema**, a JSON Schema of type `object`, and an optional **output
   schema**
@@ -105,17 +106,21 @@ be self-contained: a `$ref` can only point inside the same schema.
 
 | | |
 |---|---|
-| Registering | `add` (a set of actions, all or none; each names its own namespace, which may be `global`), `create` |
-| Schemas and metadata | `get`, `set` (keeps the config) |
-| Config | `get_config`, `set_config` |
-| Queries | `list` and `search`, both with a namespace and an `ActionQuery`: scope, sort, offset/limit paging with a total count |
+| Registering | `create`, `add` (a set of actions, all or none) |
+| Schemas and metadata | `get` |
+| Config | `get_config` |
+| Queries | `list` and `search`, both with an `ActionQuery`: namespace, sort, offset/limit paging with a total count |
+
+Unlike documents, actions are not hidden by namespace. `list` and `search` cover
+every namespace, and `namespace` in the query is only a filter. ActionManager
+does not check who is asking. Once registered, an action cannot be changed.
 
 `search` covers names, descriptions and phrases, and ranks matches in phrases
 highest. By default every word must match, as for documents. With `match` set
 to `any`, one is enough, so a whole spoken sentence can find its action.
 
 Everything is in memory. `LocalManager::start` takes the list of actions to
-begin with, and changes made later are gone when the app closes.
+begin with, and actions added later are gone when the app closes.
 
 ### LLMManager
 
@@ -146,15 +151,17 @@ remove_field/merge_upsert/exists/delete/verify/list/search`,
 `action_get/list/search`, `llm_status`,
 `llm_prompt`, `llm_prompt_stream` (streams `{event: "token" | "done" |
 "error"}` over a `Channel`), `transcription_status`, `transcribe` (samples +
-sample rate), `transcribe_wav`. The `doc_*` and
-`action_*` commands take a `namespace` and an optional `scope` (default
-`namespace`); the `list` and `search` ones take the scope in `query`. Errors are `{kind, message, details}`.
+sample rate), `transcribe_wav`. The `doc_*`
+commands take a `namespace` and an optional `scope` (default `namespace`);
+`doc_list` and `doc_search` take the scope in `query`. `action_list` and
+`action_search` take an optional `namespace` filter in `query`. Errors are
+`{kind, message, details}`.
 
 ```js
 const { invoke, Channel } = window.__TAURI__.core;
 await invoke("doc_merge_upsert", { namespace: "notes", name: "n1", patch: { title: "Hi" } });
 const page = await invoke("doc_search", { namespace: "notes", text: "hi", query: { limit: 20 } });
-const hits = await invoke("action_search", { namespace: "gmail", text: "send an email to Bob", query: { match: "any" } });
+const hits = await invoke("action_search", { text: "send an email to Bob", query: { match: "any" } });
 const onEvent = new Channel();
 onEvent.onmessage = (m) => m.event === "token" && console.log(m.data);
 await invoke("llm_prompt_stream", { prompt: "Hello", onEvent });

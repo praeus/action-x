@@ -8,10 +8,10 @@ use tokio::sync::Mutex;
 use super::{
     Action, ActionDef, ActionHit, ActionManager, ActionQuery, ActionSortKey, ActionSpec, MatchWords,
 };
-use crate::db::{count, fts_query, fts_query_any, is_constraint, page_size, resolve, resolve_list};
-use crate::name::{validate_name, validate_namespace, GLOBAL_NAMESPACE};
+use crate::db::{count, fts_query, fts_query_any, is_constraint, page_size};
+use crate::name::{validate_name, validate_namespace};
 use crate::schema::compile;
-use crate::{Error, Page, Result, Scope, SortDirection};
+use crate::{Error, Page, Result, SortDirection};
 
 const TABLES: &str = r#"
 CREATE TABLE action (
@@ -26,22 +26,14 @@ CREATE TABLE action (
     UNIQUE (namespace, name)
 );
 
--- Full-text index, kept in step with `action` by the triggers below. Its rowid
--- is the action's id. There is no delete trigger because actions are never
--- deleted.
+-- Full-text index, filled by the trigger below. Its rowid is the action's id.
+-- Actions are never changed or deleted, so inserting is all it has to follow.
 CREATE VIRTUAL TABLE action_fts USING fts5(
     name, description, phrases,
     tokenize = 'unicode61 remove_diacritics 2'
 );
 
 CREATE TRIGGER action_fts_insert AFTER INSERT ON action BEGIN
-    INSERT INTO action_fts(rowid, name, description, phrases)
-    SELECT new.id, new.name, new.description, coalesce(group_concat(value, ' '), '')
-    FROM json_each(new.phrases);
-END;
-
-CREATE TRIGGER action_fts_update AFTER UPDATE OF description, phrases ON action BEGIN
-    DELETE FROM action_fts WHERE rowid = old.id;
     INSERT INTO action_fts(rowid, name, description, phrases)
     SELECT new.id, new.name, new.description, coalesce(group_concat(value, ' '), '')
     FROM json_each(new.phrases);
@@ -81,15 +73,16 @@ impl LocalActionManager {
 
 #[async_trait]
 impl ActionManager for LocalActionManager {
+    async fn create(&self, def: ActionDef) -> Result<Action> {
+        check(&def)?;
+        let conn = self.conn.lock().await;
+        insert(&conn, &def).await?;
+        Ok(def.action)
+    }
+
     async fn add(&self, actions: Vec<ActionDef>) -> Result<()> {
         for def in &actions {
-            let action = &def.action;
-            if action.namespace != GLOBAL_NAMESPACE {
-                validate_namespace(&action.namespace)?;
-            }
-            validate_name(&action.name)?;
-            check_spec(&action.namespace, &action.name, &action.spec)?;
-            check_config(&action.namespace, &action.name, &def.config)?;
+            check(def)?;
         }
         let conn = self.conn.lock().await;
         // Rolled back if dropped before the commit.
@@ -97,36 +90,14 @@ impl ActionManager for LocalActionManager {
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .await?;
         for def in &actions {
-            insert(&tx, &def.action, &def.config).await?;
+            insert(&tx, def).await?;
         }
         tx.commit().await?;
         Ok(())
     }
 
-    async fn create(
-        &self,
-        namespace: &str,
-        scope: Scope,
-        name: &str,
-        spec: ActionSpec,
-        config: Value,
-    ) -> Result<Action> {
-        let namespace = resolve(namespace, scope)?;
-        validate_name(name)?;
-        check_spec(namespace, name, &spec)?;
-        check_config(namespace, name, &config)?;
-        let action = Action {
-            namespace: namespace.to_owned(),
-            name: name.to_owned(),
-            spec,
-        };
-        let conn = self.conn.lock().await;
-        insert(&conn, &action, &config).await?;
-        Ok(action)
-    }
-
-    async fn get(&self, namespace: &str, scope: Scope, name: &str) -> Result<Option<Action>> {
-        let namespace = resolve(namespace, scope)?;
+    async fn get(&self, namespace: &str, name: &str) -> Result<Option<Action>> {
+        validate_namespace(namespace)?;
         validate_name(name)?;
         let conn = self.conn.lock().await;
         let mut rows = conn
@@ -143,44 +114,8 @@ impl ActionManager for LocalActionManager {
         }
     }
 
-    async fn set(
-        &self,
-        namespace: &str,
-        scope: Scope,
-        name: &str,
-        spec: ActionSpec,
-    ) -> Result<Action> {
-        let namespace = resolve(namespace, scope)?;
-        validate_name(name)?;
-        check_spec(namespace, name, &spec)?;
-        let conn = self.conn.lock().await;
-        let changed = conn
-            .execute(
-                "UPDATE action
-                 SET description = ?3, phrases = ?4, input_schema = ?5, output_schema = ?6
-                 WHERE namespace = ?1 AND name = ?2",
-                params![
-                    namespace,
-                    name,
-                    spec.description.as_str(),
-                    serde_json::to_string(&spec.phrases)?,
-                    spec.input_schema.to_string(),
-                    spec.output_schema.as_ref().map(Value::to_string)
-                ],
-            )
-            .await?;
-        if changed == 0 {
-            return Err(Error::NotFound(key(namespace, name)));
-        }
-        Ok(Action {
-            namespace: namespace.to_owned(),
-            name: name.to_owned(),
-            spec,
-        })
-    }
-
-    async fn get_config(&self, namespace: &str, scope: Scope, name: &str) -> Result<Option<Value>> {
-        let namespace = resolve(namespace, scope)?;
+    async fn get_config(&self, namespace: &str, name: &str) -> Result<Option<Value>> {
+        validate_namespace(namespace)?;
         validate_name(name)?;
         let conn = self.conn.lock().await;
         let mut rows = conn
@@ -195,31 +130,8 @@ impl ActionManager for LocalActionManager {
         }
     }
 
-    async fn set_config(
-        &self,
-        namespace: &str,
-        scope: Scope,
-        name: &str,
-        config: Value,
-    ) -> Result<()> {
-        let namespace = resolve(namespace, scope)?;
-        validate_name(name)?;
-        check_config(namespace, name, &config)?;
-        let conn = self.conn.lock().await;
-        let changed = conn
-            .execute(
-                "UPDATE action SET config = ?3 WHERE namespace = ?1 AND name = ?2",
-                params![namespace, name, config.to_string()],
-            )
-            .await?;
-        if changed == 0 {
-            return Err(Error::NotFound(key(namespace, name)));
-        }
-        Ok(())
-    }
-
-    async fn list(&self, namespace: &str, query: &ActionQuery) -> Result<Page<Action>> {
-        let (condition, params) = in_scope(namespace, query)?;
+    async fn list(&self, query: &ActionQuery) -> Result<Page<Action>> {
+        let (condition, params) = filter(query)?;
         let order = order_by(query, false)?;
         let limit = page_size(query.limit)?;
         let from = format!("FROM action a WHERE {condition}");
@@ -243,18 +155,13 @@ impl ActionManager for LocalActionManager {
         })
     }
 
-    async fn search(
-        &self,
-        namespace: &str,
-        text: &str,
-        query: &ActionQuery,
-    ) -> Result<Page<ActionHit>> {
+    async fn search(&self, text: &str, query: &ActionQuery) -> Result<Page<ActionHit>> {
         let fts = match query.match_words {
             MatchWords::All => fts_query(text),
             MatchWords::Any => fts_query_any(text),
         }
         .ok_or_else(|| Error::InvalidArgument("search text has no words".into()))?;
-        let (condition, mut params) = in_scope(namespace, query)?;
+        let (condition, mut params) = filter(query)?;
         params.push(SqlValue::Text(fts));
         let order = order_by(query, true)?;
         let limit = page_size(query.limit)?;
@@ -292,7 +199,14 @@ fn key(namespace: &str, name: &str) -> String {
     format!("action `{name}` in namespace `{namespace}`")
 }
 
-fn check_spec(namespace: &str, name: &str, spec: &ActionSpec) -> Result<()> {
+fn check(def: &ActionDef) -> Result<()> {
+    let Action {
+        namespace,
+        name,
+        spec,
+    } = &def.action;
+    validate_namespace(namespace)?;
+    validate_name(name)?;
     let key = key(namespace, name);
     if spec.description.trim().is_empty() {
         return Err(Error::InvalidArgument(format!("{key} has no description")));
@@ -309,6 +223,11 @@ fn check_spec(namespace: &str, name: &str, spec: &ActionSpec) -> Result<()> {
     if let Some(schema) = &spec.output_schema {
         check_schema(&key, "output", schema)?;
     }
+    if !def.config.is_object() {
+        return Err(Error::InvalidArgument(format!(
+            "the config of {key} is not a JSON object"
+        )));
+    }
     Ok(())
 }
 
@@ -322,18 +241,8 @@ fn check_schema(key: &str, which: &str, schema: &Value) -> Result<()> {
     }
 }
 
-fn check_config(namespace: &str, name: &str, config: &Value) -> Result<()> {
-    if config.is_object() {
-        Ok(())
-    } else {
-        Err(Error::InvalidArgument(format!(
-            "the config of {} is not a JSON object",
-            key(namespace, name)
-        )))
-    }
-}
-
-async fn insert(conn: &Connection, action: &Action, config: &Value) -> Result<()> {
+async fn insert(conn: &Connection, def: &ActionDef) -> Result<()> {
+    let action = &def.action;
     let spec = &action.spec;
     let result = conn
         .execute(
@@ -347,7 +256,7 @@ async fn insert(conn: &Connection, action: &Action, config: &Value) -> Result<()
                 serde_json::to_string(&spec.phrases)?,
                 spec.input_schema.to_string(),
                 spec.output_schema.as_ref().map(Value::to_string),
-                config.to_string()
+                def.config.to_string()
             ],
         )
         .await;
@@ -360,15 +269,15 @@ async fn insert(conn: &Connection, action: &Action, config: &Value) -> Result<()
     }
 }
 
-/// The condition that keeps a query inside its scope, and its parameters.
-fn in_scope(namespace: &str, query: &ActionQuery) -> Result<(String, Vec<SqlValue>)> {
-    let namespaces = resolve_list(namespace, query.scope)?;
-    let marks = vec!["?"; namespaces.len()].join(", ");
-    let params = namespaces
-        .into_iter()
-        .map(|ns| SqlValue::Text(ns.to_owned()))
-        .collect();
-    Ok((format!("a.namespace IN ({marks})"), params))
+/// The WHERE condition for a query, and its parameters.
+fn filter(query: &ActionQuery) -> Result<(&'static str, Vec<SqlValue>)> {
+    match &query.namespace {
+        Some(namespace) => {
+            validate_namespace(namespace)?;
+            Ok(("a.namespace = ?", vec![SqlValue::Text(namespace.clone())]))
+        }
+        None => Ok(("true", Vec::new())),
+    }
 }
 
 fn order_by(query: &ActionQuery, search: bool) -> Result<String> {

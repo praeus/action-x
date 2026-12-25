@@ -50,7 +50,7 @@ async fn startup_actions_are_reachable_through_the_manager() {
     let dir = tempfile::tempdir().unwrap();
     let def = ActionDef::new("todos", "add_todo", ActionSpec::new("Add a todo", json!({"type": "object"})));
     let manager = LocalManager::start(without_models(dir.path()), vec![def.clone()]).await.unwrap();
-    let action = manager.actions().get("todos", Scope::Namespace, "add_todo").await.unwrap();
+    let action = manager.actions().get("todos", "add_todo").await.unwrap();
     assert_eq!(action, Some(def.action.clone()));
 
     let twice = LocalManager::start(without_models(dir.path()), vec![def.clone(), def]).await;

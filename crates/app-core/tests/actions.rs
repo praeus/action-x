@@ -1,8 +1,8 @@
-//! LocalActionManager: the action registry, its scopes and its search.
+//! LocalActionManager: the action registry, its filters and its search.
 
 use app_core::{
-    Action, ActionDef, ActionManager, ActionQuery, ActionSortKey, ActionSpec, Error, ListScope,
-    LocalActionManager, MatchWords, Page, Scope, SortDirection, GLOBAL_NAMESPACE,
+    Action, ActionDef, ActionManager, ActionQuery, ActionSortKey, ActionSpec, Error,
+    LocalActionManager, MatchWords, Page, SortDirection,
 };
 use serde_json::{json, Value};
 
@@ -24,7 +24,7 @@ fn send_mail() -> ActionSpec {
     .output(json!({"type": "string"}))
 }
 
-/// Actions in `gmail`, `reddit` and the global namespace.
+/// Actions in `gmail`, `reddit` and `system`.
 fn defs() -> Vec<ActionDef> {
     vec![
         ActionDef::new("gmail", "send_mail", send_mail()).config(json!({"account": "secret-key"})),
@@ -39,12 +39,12 @@ fn defs() -> Vec<ActionDef> {
             ActionSpec::new("Message a user on Reddit", no_input()).phrase("send a message"),
         ),
         ActionDef::new(
-            GLOBAL_NAMESPACE,
+            "system",
             "help",
             ActionSpec::new("Show what can be done, such as to send mail", no_input()),
         ),
         ActionDef::new(
-            GLOBAL_NAMESPACE,
+            "system",
             "set_timer",
             ActionSpec::new("Start a countdown", no_input()).phrase("remind me later"),
         ),
@@ -59,18 +59,13 @@ fn key(action: &Action) -> String {
     format!("{}/{}", action.namespace, action.name)
 }
 
-async fn listed(actions: &LocalActionManager, namespace: &str, query: &ActionQuery) -> Vec<String> {
-    let page: Page<Action> = actions.list(namespace, query).await.unwrap();
+async fn listed(actions: &LocalActionManager, query: &ActionQuery) -> Vec<String> {
+    let page: Page<Action> = actions.list(query).await.unwrap();
     page.items.iter().map(key).collect()
 }
 
-async fn found(
-    actions: &LocalActionManager,
-    namespace: &str,
-    text: &str,
-    query: &ActionQuery,
-) -> Vec<String> {
-    let page = actions.search(namespace, text, query).await.unwrap();
+async fn found(actions: &LocalActionManager, text: &str, query: &ActionQuery) -> Vec<String> {
+    let page = actions.search(text, query).await.unwrap();
     assert_eq!(page.total, page.items.len() as u64);
     page.items.iter().map(|hit| key(&hit.action)).collect()
 }
@@ -78,18 +73,9 @@ async fn found(
 #[tokio::test]
 async fn startup_actions_are_registered() {
     let actions = registry().await;
-    let action = actions
-        .get("gmail", Scope::Namespace, "send_mail")
-        .await
-        .unwrap()
-        .unwrap();
+    let action = actions.get("gmail", "send_mail").await.unwrap().unwrap();
     assert_eq!(key(&action), "gmail/send_mail");
     assert_eq!(action.spec, send_mail());
-    assert!(actions
-        .get("gmail", Scope::Global, "help")
-        .await
-        .unwrap()
-        .is_some());
 }
 
 #[tokio::test]
@@ -128,38 +114,29 @@ async fn add_is_all_or_nothing() {
         actions.add(vec![new("a"), new("b c")]).await,
         Err(Error::InvalidName(_))
     ));
-    let own = ActionQuery::new().scope(ListScope::Namespace);
-    assert!(listed(&actions, "notes", &own).await.is_empty());
-    assert!(found(&actions, "notes", "new", &own).await.is_empty());
+    let notes = ActionQuery::new().namespace("notes");
+    assert!(listed(&actions, &notes).await.is_empty());
+    assert!(found(&actions, "new", &notes).await.is_empty());
 
     actions.add(vec![new("a"), new("b")]).await.unwrap();
-    assert_eq!(
-        listed(&actions, "notes", &own).await,
-        ["notes/a", "notes/b"]
-    );
+    assert_eq!(listed(&actions, &notes).await, ["notes/a", "notes/b"]);
 }
 
 #[tokio::test]
 async fn create_rejects_duplicates_within_a_namespace_only() {
     let actions = registry().await;
-    let create =
-        |namespace, scope| actions.create(namespace, scope, "send_mail", send_mail(), json!({}));
+    let create = |namespace| actions.create(ActionDef::new(namespace, "send_mail", send_mail()));
     assert!(matches!(
-        create("gmail", Scope::Namespace).await,
+        create("gmail").await,
         Err(Error::AlreadyExists(_))
     ));
-    assert_eq!(
-        key(&create("work", Scope::Namespace).await.unwrap()),
-        "work/send_mail"
-    );
-    assert_eq!(
-        key(&create("work", Scope::Global).await.unwrap()),
-        "global/send_mail"
-    );
+    assert_eq!(key(&create("work").await.unwrap()), "work/send_mail");
+    let work = ActionQuery::new().namespace("work");
+    assert_eq!(found(&actions, "email", &work).await, ["work/send_mail"]);
 }
 
 #[tokio::test]
-async fn invalid_specs_are_rejected_by_create_and_set() {
+async fn invalid_specs_and_configs_are_rejected() {
     let actions = registry().await;
     let specs = [
         (ActionSpec::new(" ", no_input()), "invalid_argument"),
@@ -184,99 +161,41 @@ async fn invalid_specs_are_rejected_by_create_and_set() {
         ),
     ];
     for (spec, kind) in specs {
-        let created = actions
-            .create("gmail", Scope::Namespace, "x", spec.clone(), json!({}))
-            .await;
-        assert_eq!(created.unwrap_err().kind(), kind, "{spec:?}");
-        let set = actions
-            .set("gmail", Scope::Namespace, "send_mail", spec.clone())
-            .await;
-        assert_eq!(set.unwrap_err().kind(), kind, "{spec:?}");
-    }
-    let kept = actions
-        .get("gmail", Scope::Namespace, "send_mail")
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(kept.spec, send_mail());
-}
-
-#[tokio::test]
-async fn set_replaces_the_spec_and_keeps_the_config() {
-    let actions = registry().await;
-    let spec = ActionSpec::new("Compose a letter", no_input()).phrase("write to someone");
-    let action = actions
-        .set("gmail", Scope::Namespace, "send_mail", spec.clone())
-        .await
-        .unwrap();
-    assert_eq!(action.spec, spec);
-    let stored = actions
-        .get("gmail", Scope::Namespace, "send_mail")
-        .await
-        .unwrap();
-    assert_eq!(stored, Some(action));
-    assert_eq!(
-        actions
-            .get_config("gmail", Scope::Namespace, "send_mail")
+        let error = actions
+            .create(ActionDef::new("gmail", "x", spec.clone()))
             .await
-            .unwrap(),
-        Some(json!({"account": "secret-key"}))
-    );
-
-    // The search index follows.
-    let own = ActionQuery::new().scope(ListScope::Namespace);
-    assert_eq!(
-        found(&actions, "gmail", "letter", &own).await,
-        ["gmail/send_mail"]
-    );
-    assert!(found(&actions, "gmail", "contact", &own).await.is_empty());
-
+            .unwrap_err();
+        assert_eq!(error.kind(), kind, "{spec:?}");
+    }
+    let def = ActionDef::new("gmail", "x", send_mail()).config(json!([1]));
     assert!(matches!(
-        actions.set("gmail", Scope::Namespace, "nope", spec).await,
-        Err(Error::NotFound(_))
-    ));
-}
-
-#[tokio::test]
-async fn config_can_be_read_and_replaced() {
-    let actions = registry().await;
-    let ns = Scope::Namespace;
-    assert_eq!(
-        actions.get_config("gmail", ns, "read_mail").await.unwrap(),
-        Some(json!({}))
-    );
-    assert_eq!(actions.get_config("gmail", ns, "nope").await.unwrap(), None);
-
-    actions
-        .set_config("gmail", ns, "read_mail", json!({"limit": 5}))
-        .await
-        .unwrap();
-    assert_eq!(
-        actions.get_config("gmail", ns, "read_mail").await.unwrap(),
-        Some(json!({"limit": 5}))
-    );
-    assert!(matches!(
-        actions
-            .set_config("gmail", ns, "read_mail", json!([1]))
-            .await,
+        actions.create(def).await,
         Err(Error::InvalidArgument(_))
     ));
-    assert!(matches!(
-        actions.set_config("gmail", ns, "nope", json!({})).await,
-        Err(Error::NotFound(_))
-    ));
+    assert_eq!(actions.get("gmail", "x").await.unwrap(), None);
+}
+
+#[tokio::test]
+async fn config_is_returned_by_get_config() {
+    let actions = registry().await;
+    assert_eq!(
+        actions.get_config("gmail", "send_mail").await.unwrap(),
+        Some(json!({"account": "secret-key"}))
+    );
+    assert_eq!(
+        actions.get_config("gmail", "read_mail").await.unwrap(),
+        Some(json!({}))
+    );
+    assert_eq!(actions.get_config("gmail", "nope").await.unwrap(), None);
 }
 
 #[tokio::test]
 async fn config_is_never_in_results() {
     let actions = registry().await;
     let query = ActionQuery::new();
-    let get = actions
-        .get("gmail", Scope::Namespace, "send_mail")
-        .await
-        .unwrap();
-    let list = actions.list("gmail", &query).await.unwrap();
-    let search = actions.search("gmail", "email", &query).await.unwrap();
+    let get = actions.get("gmail", "send_mail").await.unwrap();
+    let list = actions.list(&query).await.unwrap();
+    let search = actions.search("email", &query).await.unwrap();
     assert_eq!(search.total, 1);
     for json in [
         serde_json::to_string(&get).unwrap(),
@@ -286,92 +205,56 @@ async fn config_is_never_in_results() {
         assert!(json.contains("send_mail"));
         assert!(!json.contains("secret-key") && !json.contains("config"));
     }
-    assert!(found(&actions, "gmail", "secret", &query).await.is_empty());
+    assert!(found(&actions, "secret", &query).await.is_empty());
 }
 
 #[tokio::test]
-async fn single_operations_stay_in_their_scope() {
+async fn list_and_search_cover_all_namespaces_unless_filtered() {
     let actions = registry().await;
-    // No fallback from the namespace to global, nor to other namespaces.
-    for (namespace, scope, name) in [
-        ("gmail", Scope::Namespace, "help"),
-        ("gmail", Scope::Global, "send_mail"),
-        ("gmail", Scope::Namespace, "send_message"),
-        ("Gmail", Scope::Namespace, "send_mail"),
-    ] {
-        assert_eq!(actions.get(namespace, scope, name).await.unwrap(), None);
-        assert_eq!(
-            actions.get_config(namespace, scope, name).await.unwrap(),
-            None
-        );
-        assert!(matches!(
-            actions.set(namespace, scope, name, send_mail()).await,
-            Err(Error::NotFound(_))
-        ));
-        assert!(matches!(
-            actions.set_config(namespace, scope, name, json!({})).await,
-            Err(Error::NotFound(_))
-        ));
-    }
-}
+    let all = ActionQuery::new();
+    assert_eq!(
+        listed(&actions, &all).await,
+        [
+            "system/help",
+            "gmail/read_mail",
+            "gmail/send_mail",
+            "reddit/send_message",
+            "system/set_timer"
+        ]
+    );
+    let mut hits = found(&actions, "send", &all).await;
+    hits.sort();
+    assert_eq!(
+        hits,
+        ["gmail/send_mail", "reddit/send_message", "system/help"]
+    );
 
-#[tokio::test]
-async fn list_and_search_cover_the_scope_only() {
-    let actions = registry().await;
-    let cases = [
-        (
-            ListScope::Both,
-            vec![
-                "global/help",
-                "gmail/read_mail",
-                "gmail/send_mail",
-                "global/set_timer",
-            ],
-            vec!["global/help", "gmail/send_mail"],
-        ),
-        (
-            ListScope::Namespace,
-            vec!["gmail/read_mail", "gmail/send_mail"],
-            vec!["gmail/send_mail"],
-        ),
-        (
-            ListScope::Global,
-            vec!["global/help", "global/set_timer"],
-            vec!["global/help"],
-        ),
-    ];
-    for (scope, list, search) in cases {
-        let query = ActionQuery::new().scope(scope);
-        assert_eq!(listed(&actions, "gmail", &query).await, list);
-        let mut hits = found(&actions, "gmail", "send", &query).await;
-        hits.sort();
-        assert_eq!(hits, search);
-    }
-    assert_eq!(ActionQuery::new().scope, ListScope::Both);
+    let gmail = ActionQuery::new().namespace("gmail");
+    assert_eq!(
+        listed(&actions, &gmail).await,
+        ["gmail/read_mail", "gmail/send_mail"]
+    );
+    assert_eq!(found(&actions, "send", &gmail).await, ["gmail/send_mail"]);
+    // Namespaces are case-sensitive.
+    let other = ActionQuery::new().namespace("Gmail");
+    assert!(listed(&actions, &other).await.is_empty());
 }
 
 #[tokio::test]
 async fn global_and_malformed_names_are_rejected_everywhere() {
     let actions = registry().await;
-    let query = ActionQuery::new();
-    let ns = Scope::Namespace;
     for (namespace, name) in [("global", "x"), ("a b", "x"), ("", "x"), ("ok", "a.b")] {
+        let def = ActionDef::new(namespace, name, send_mail());
         let mut errors = vec![
-            actions
-                .create(namespace, ns, name, send_mail(), json!({}))
-                .await
-                .err(),
-            actions.get(namespace, ns, name).await.err(),
-            actions.set(namespace, ns, name, send_mail()).await.err(),
-            actions.get_config(namespace, ns, name).await.err(),
-            actions
-                .set_config(namespace, ns, name, json!({}))
-                .await
-                .err(),
+            actions.create(def.clone()).await.err(),
+            actions.add(vec![def]).await.err(),
+            actions.get(namespace, name).await.err(),
+            actions.get_config(namespace, name).await.err(),
         ];
         if namespace != "ok" {
-            errors.push(actions.list(namespace, &query).await.err());
-            errors.push(actions.search(namespace, "x", &query).await.err());
+            let query = ActionQuery::new().namespace(namespace);
+            errors.push(actions.list(&query).await.err());
+            errors.push(actions.search("x", &query).await.err());
         }
         for error in errors {
             assert!(
@@ -387,24 +270,22 @@ async fn list_sorts_and_paginates() {
     let actions = registry().await;
     let by_namespace = ActionQuery::new().sort(ActionSortKey::Namespace, SortDirection::Desc);
     assert_eq!(
-        listed(&actions, "gmail", &by_namespace).await,
+        listed(&actions, &by_namespace).await,
         [
+            "system/help",
+            "system/set_timer",
+            "reddit/send_message",
             "gmail/read_mail",
-            "gmail/send_mail",
-            "global/help",
-            "global/set_timer"
+            "gmail/send_mail"
         ]
     );
 
-    let page = actions
-        .list("gmail", &ActionQuery::new().page(1, 2))
-        .await
-        .unwrap();
+    let page = actions.list(&ActionQuery::new().page(1, 2)).await.unwrap();
     assert_eq!(
         page.items.iter().map(key).collect::<Vec<_>>(),
         ["gmail/read_mail", "gmail/send_mail"]
     );
-    assert_eq!(page.total, 4);
+    assert_eq!(page.total, 5);
     assert!(page.has_more());
 
     for query in [
@@ -413,7 +294,7 @@ async fn list_sorts_and_paginates() {
         ActionQuery::new().sort(ActionSortKey::Rank, SortDirection::Asc),
     ] {
         assert!(matches!(
-            actions.list("gmail", &query).await,
+            actions.list(&query).await,
             Err(Error::InvalidArgument(_))
         ));
     }
@@ -424,12 +305,11 @@ async fn a_spoken_sentence_finds_its_action() {
     let actions = registry().await;
     let said = "Please send an email to Bob, about lunch!";
     let all = ActionQuery::new();
-    assert!(found(&actions, "gmail", said, &all).await.is_empty());
+    assert!(found(&actions, said, &all).await.is_empty());
 
     let any = ActionQuery::new().match_words(MatchWords::Any);
-    let hits = found(&actions, "gmail", said, &any).await;
+    let hits = found(&actions, said, &any).await;
     assert_eq!(hits[0], "gmail/send_mail");
-    assert!(!hits.contains(&"reddit/send_message".to_owned()));
 }
 
 #[tokio::test]
@@ -452,24 +332,21 @@ async fn search_matches_names_and_prefixes_and_ranks_phrases_first() {
     .unwrap();
     let query = ActionQuery::new();
     assert_eq!(
-        found(&actions, "music", "resume", &query).await,
+        found(&actions, "resume", &query).await,
         ["music/b", "music/a"]
     );
-    assert_eq!(
-        found(&actions, "music", "vol", &query).await,
-        ["music/volume_up"]
-    );
+    assert_eq!(found(&actions, "vol", &query).await, ["music/volume_up"]);
     let any = query.clone().match_words(MatchWords::Any);
-    assert!(found(&actions, "music", "vol", &any).await.is_empty());
+    assert!(found(&actions, "vol", &any).await.is_empty());
 
     let page = actions
-        .search("music", "resume", &query.clone().page(1, 1))
+        .search("resume", &query.clone().page(1, 1))
         .await
         .unwrap();
     assert_eq!((page.total, page.items.len()), (2, 1));
     assert_eq!(page.items[0].action.name, "a");
     assert!(matches!(
-        actions.search("music", "  ", &query).await,
+        actions.search("  ", &query).await,
         Err(Error::InvalidArgument(_))
     ));
 }
@@ -493,7 +370,7 @@ fn definitions_and_queries_have_plain_json() {
     );
 
     let query: ActionQuery = serde_json::from_value(json!({
-        "scope": "global",
+        "namespace": "gmail",
         "match": "any",
         "sort": [{"key": "name", "direction": "desc"}]
     }))
@@ -501,7 +378,7 @@ fn definitions_and_queries_have_plain_json() {
     assert_eq!(
         query,
         ActionQuery::new()
-            .scope(ListScope::Global)
+            .namespace("gmail")
             .match_words(MatchWords::Any)
             .sort(ActionSortKey::Name, SortDirection::Desc)
     );

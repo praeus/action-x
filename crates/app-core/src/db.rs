@@ -3,27 +3,7 @@
 use libsql::{Connection, Value as SqlValue};
 
 use crate::docs::MAX_PAGE_SIZE;
-use crate::name::{validate_namespace, GLOBAL_NAMESPACE};
-use crate::{Error, ListScope, Result, Scope};
-
-/// The stored namespaces that `scope` covers for a caller in `namespace`.
-pub fn resolve_list(namespace: &str, scope: ListScope) -> Result<Vec<&str>> {
-    validate_namespace(namespace)?;
-    Ok(match scope {
-        ListScope::Namespace => vec![namespace],
-        ListScope::Global => vec![GLOBAL_NAMESPACE],
-        ListScope::Both => vec![namespace, GLOBAL_NAMESPACE],
-    })
-}
-
-/// The stored namespace that `scope` selects for a caller in `namespace`.
-pub fn resolve(namespace: &str, scope: Scope) -> Result<&str> {
-    validate_namespace(namespace)?;
-    Ok(match scope {
-        Scope::Namespace => namespace,
-        Scope::Global => GLOBAL_NAMESPACE,
-    })
-}
+use crate::{Error, Result};
 
 pub fn page_size(limit: u32) -> Result<u32> {
     match limit {

@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::docs::{default_limit, DEFAULT_PAGE_SIZE};
-use crate::{ListScope, Page, Result, Scope, SortDirection};
+use crate::{Page, Result, SortDirection};
 
 /// What an action does and the parameters it takes.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -50,7 +50,8 @@ impl ActionSpec {
 /// [`ActionManager::get_config`].
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Action {
-    /// The namespace holding the action; `global` for a global action.
+    /// The namespace the action belongs to. It is also the one whose documents
+    /// the action will be able to use, besides the global ones.
     pub namespace: String,
     /// Unique within the namespace.
     pub name: String,
@@ -74,8 +75,7 @@ fn empty_config() -> Value {
 }
 
 impl ActionDef {
-    /// An action with an empty config. For a global action the namespace is
-    /// [`GLOBAL_NAMESPACE`](crate::GLOBAL_NAMESPACE).
+    /// An action with an empty config.
     pub fn new(namespace: impl Into<String>, name: impl Into<String>, spec: ActionSpec) -> Self {
         Self {
             action: Action {
@@ -123,13 +123,13 @@ pub struct ActionSort {
     pub direction: SortDirection,
 }
 
-/// Scope, sorting and pagination shared by [`ActionManager::list`] and
+/// Filtering, sorting and pagination shared by [`ActionManager::list`] and
 /// [`ActionManager::search`].
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ActionQuery {
-    /// The caller's namespace, the global one, or both (the default).
+    /// Only actions of this namespace. `None`, the default, covers all.
     #[serde(default)]
-    pub scope: ListScope,
+    pub namespace: Option<String>,
     /// Which words must match. `match` in JSON. Ignored by listing.
     #[serde(default, rename = "match")]
     pub match_words: MatchWords,
@@ -147,7 +147,7 @@ pub struct ActionQuery {
 impl Default for ActionQuery {
     fn default() -> Self {
         Self {
-            scope: ListScope::default(),
+            namespace: None,
             match_words: MatchWords::default(),
             sort: Vec::new(),
             limit: DEFAULT_PAGE_SIZE,
@@ -161,8 +161,8 @@ impl ActionQuery {
         Self::default()
     }
 
-    pub fn scope(mut self, scope: ListScope) -> Self {
-        self.scope = scope;
+    pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
+        self.namespace = Some(namespace.into());
         self
     }
 
@@ -193,62 +193,33 @@ pub struct ActionHit {
 /// The registry of actions: their schemas, metadata and config. It does not run
 /// them.
 ///
-/// Namespaces and names follow the rules of [`DocManager`](crate::DocManager).
-/// Every operation except [`ActionManager::add`] takes the namespace of the
-/// caller, which may not be `global`, and a scope that chooses between that
-/// namespace and the global one.
+/// An action is identified by its namespace and name, which follow the rules of
+/// [`DocManager`](crate::DocManager). The namespace may not be `global`. Unlike
+/// documents, actions are not hidden by namespace: any action can be found from
+/// anywhere, and this registry does not check who is asking.
 ///
 /// Schemas belong to their action and are unrelated to the named schemas of
 /// documents. They must be self-contained: a `$ref` can only point inside the
-/// same schema. Adding or setting an action with a bad one fails with
+/// same schema. Registering an action with a bad one fails with
 /// `InvalidSchema`.
+///
+/// Once registered, an action does not change.
 #[async_trait]
 pub trait ActionManager: Send + Sync {
+    /// Register one action. Fails with `AlreadyExists` if its namespace already
+    /// has the name.
+    async fn create(&self, action: ActionDef) -> Result<Action>;
     /// Register a set of actions: all of them, or none if any is invalid or
-    /// already exists. For trusted code, not for callers with a namespace: each
-    /// action names its own, which may be `global`.
+    /// already exists.
     async fn add(&self, actions: Vec<ActionDef>) -> Result<()>;
-    /// Register one action. Fails with `AlreadyExists` if the name is taken in
-    /// the namespace `scope` selects.
-    async fn create(
-        &self,
-        namespace: &str,
-        scope: Scope,
-        name: &str,
-        spec: ActionSpec,
-        config: Value,
-    ) -> Result<Action>;
     /// The schemas and metadata of an action, without its config.
-    async fn get(&self, namespace: &str, scope: Scope, name: &str) -> Result<Option<Action>>;
-    /// Replace the schemas and metadata of an action, keeping its config. Fails
-    /// with `NotFound` if absent.
-    async fn set(
-        &self,
-        namespace: &str,
-        scope: Scope,
-        name: &str,
-        spec: ActionSpec,
-    ) -> Result<Action>;
+    async fn get(&self, namespace: &str, name: &str) -> Result<Option<Action>>;
     /// The config of an action; `None` if there is no such action.
-    async fn get_config(&self, namespace: &str, scope: Scope, name: &str) -> Result<Option<Value>>;
-    /// Replace the config of an action, which must be a JSON object. Fails with
-    /// `NotFound` if absent.
-    async fn set_config(
-        &self,
-        namespace: &str,
-        scope: Scope,
-        name: &str,
-        config: Value,
-    ) -> Result<()>;
-    /// The actions that `query.scope` covers for a caller in `namespace`.
-    async fn list(&self, namespace: &str, query: &ActionQuery) -> Result<Page<Action>>;
+    async fn get_config(&self, namespace: &str, name: &str) -> Result<Option<Value>>;
+    /// The actions of every namespace, or of [`ActionQuery::namespace`].
+    async fn list(&self, query: &ActionQuery) -> Result<Page<Action>>;
     /// Full-text search over the names, descriptions and phrases of the actions
-    /// that `query.scope` covers for a caller in `namespace`. Matches in phrases
-    /// count most, then names.
-    async fn search(
-        &self,
-        namespace: &str,
-        text: &str,
-        query: &ActionQuery,
-    ) -> Result<Page<ActionHit>>;
+    /// that [`ActionManager::list`] would cover. Matches in phrases count most,
+    /// then names.
+    async fn search(&self, text: &str, query: &ActionQuery) -> Result<Page<ActionHit>>;
 }

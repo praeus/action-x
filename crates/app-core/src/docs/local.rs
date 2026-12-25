@@ -14,8 +14,8 @@ use super::{
     path, DocManager, Document, FilterOp, ListQuery, ListScope, Page, Scope, SearchHit,
     SortDirection, SortKey,
 };
-use crate::db::{count, fts_query, is_constraint, page_size, resolve, resolve_list};
-use crate::name::validate_name;
+use crate::db::{count, fts_query, is_constraint, page_size};
+use crate::name::{validate_name, validate_namespace, GLOBAL_NAMESPACE};
 use crate::schema::{compile, validate_with};
 use crate::{Error, Result};
 
@@ -565,9 +565,13 @@ impl Sql {
 
     /// Only the documents `scope` covers for a caller in `namespace`.
     fn scope(&mut self, namespace: &str, scope: ListScope) -> Result<()> {
-        let namespaces = resolve_list(namespace, scope)?;
-        let marks = vec!["?"; namespaces.len()].join(", ");
-        self.and(&format!("d.namespace IN ({marks})"));
+        validate_namespace(namespace)?;
+        let (condition, namespaces) = match scope {
+            ListScope::Namespace => ("d.namespace = ?", vec![namespace]),
+            ListScope::Global => ("d.namespace = ?", vec![GLOBAL_NAMESPACE]),
+            ListScope::Both => ("d.namespace IN (?, ?)", vec![namespace, GLOBAL_NAMESPACE]),
+        };
+        self.and(condition);
         self.params.extend(
             namespaces
                 .into_iter()
@@ -670,6 +674,15 @@ impl Sql {
         terms.push("d.name ASC, d.namespace ASC".to_owned());
         Ok(terms.join(", "))
     }
+}
+
+/// The stored namespace that `scope` selects for a caller in `namespace`.
+fn resolve(namespace: &str, scope: Scope) -> Result<&str> {
+    validate_namespace(namespace)?;
+    Ok(match scope {
+        Scope::Namespace => namespace,
+        Scope::Global => GLOBAL_NAMESPACE,
+    })
 }
 
 /// How a document is named in error messages.
