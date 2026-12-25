@@ -1,6 +1,8 @@
 [workspace]
 resolver = "2"
 members = ["crates/app-surface", "crates/app-core", "src-tauri"]
+# Built for WASM, each on its own.
+exclude = ["plugins", "crates/app-core/tests/probe-plugin"]
 
 [workspace.package]
 version = "0.1.0"
@@ -25,4 +27,8 @@ tracing = "0.1"
 opt-level = 3
 
 [profile.dev.package.app-core]
+opt-level = 1
+
+# Compiles plugins when they load.
+[profile.dev.package.cranelift-codegen]
 opt-level = 1

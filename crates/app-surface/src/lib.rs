@@ -40,7 +40,7 @@ pub use manager::Manager;
 pub use name::GLOBAL_NAMESPACE;
 pub use plugins::{
     ActionRunner, AllowedAction, AllowedActions, ExecContext, Plugin, PluginAction, PluginConfig,
-    PluginManager, PluginSettings,
+    PluginInfo, PluginManager, PluginMetadata, PluginSettings,
 };
 pub use status::ModelStatus;
 pub use transcription::{AudioClip, Transcript, TranscriptionManager, UnavailableTranscriber};

@@ -1,13 +1,22 @@
 //! [`PluginManager`] for plugins running in this process.
 
 use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
+use std::time::Duration;
 
 use async_trait::async_trait;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::sync::Mutex;
 
-use super::{ActionRunner, AllowedActions, ExecContext, Plugin, PluginManager, PluginSettings};
+#[cfg(feature = "wasm")]
+use super::wasm::{PluginFolder, Runtime, Staging, WasmPlugin};
+#[cfg(feature = "wasm")]
+use super::DEFAULT_TIMEOUT_SECONDS;
+use super::{
+    ActionRunner, AllowedActions, ExecContext, Plugin, PluginInfo, PluginManager, PluginSettings,
+};
 use crate::name::validate_namespace;
 use crate::schema::{compile, validate_with};
 use crate::{Action, ActionDef, ActionManager, Error, Result};
@@ -16,14 +25,30 @@ use crate::{Action, ActionDef, ActionManager, Error, Result};
 /// loop fail instead of overflowing the stack.
 const MAX_DEPTH: usize = 16;
 
+/// The folders that plugins are installed in and log to.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PluginFolders {
+    /// Holds the installed plugins and `plugins.json`.
+    pub plugins: PathBuf,
+    /// Holds a log file for each plugin.
+    pub logs: PathBuf,
+}
+
 /// [`PluginManager`] that calls plugins directly.
 pub struct LocalPluginManager(Arc<Inner>);
 
 struct Inner {
     actions: Arc<dyn ActionManager>,
+    /// `None` if plugins cannot be loaded from folders.
+    folders: Option<PluginFolders>,
     plugins: RwLock<BTreeMap<String, Loaded>>,
     /// Held while loading, so two plugins cannot claim one name.
     loading: Mutex<()>,
+    #[cfg(feature = "wasm")]
+    installing: Mutex<()>,
+    /// Started when the first WASM plugin loads.
+    #[cfg(feature = "wasm")]
+    runtime: std::sync::Mutex<Option<Runtime>>,
 }
 
 #[derive(Clone)]
@@ -34,13 +59,85 @@ struct Loaded {
 
 impl LocalPluginManager {
     /// A manager with no plugins, which will register their actions in `actions`.
+    /// It loads only plugins written in Rust.
     pub fn new(actions: Arc<dyn ActionManager>) -> Self {
+        Self::build(actions, None)
+    }
+
+    /// Like [`LocalPluginManager::new`], and can also load plugins from folders
+    /// and install them.
+    pub fn with_folders(actions: Arc<dyn ActionManager>, folders: PluginFolders) -> Self {
+        Self::build(actions, Some(folders))
+    }
+
+    fn build(actions: Arc<dyn ActionManager>, folders: Option<PluginFolders>) -> Self {
         Self(Arc::new(Inner {
             actions,
+            folders,
             plugins: RwLock::default(),
             loading: Mutex::default(),
+            #[cfg(feature = "wasm")]
+            installing: Mutex::default(),
+            #[cfg(feature = "wasm")]
+            runtime: Default::default(),
         }))
     }
+}
+
+#[cfg(feature = "wasm")]
+impl LocalPluginManager {
+    async fn load_wasm(
+        &self,
+        plugin: WasmPlugin,
+        folder: &PluginFolder,
+        mut settings: PluginSettings,
+    ) -> Result<PluginInfo> {
+        settings
+            .timeout_seconds
+            .get_or_insert(DEFAULT_TIMEOUT_SECONDS);
+        let not_granted = folder.not_granted(&settings.allowed_actions);
+        self.load(Arc::new(plugin), settings).await?;
+        Ok(PluginInfo {
+            name: folder.name.clone(),
+            metadata: folder.metadata.clone(),
+            not_granted,
+        })
+    }
+}
+
+#[cfg(feature = "wasm")]
+impl Inner {
+    fn folders(&self) -> Result<&PluginFolders> {
+        self.folders.as_ref().ok_or_else(|| {
+            Error::InvalidArgument("this plugin manager was given no plugins folder".into())
+        })
+    }
+
+    /// Read a plugin's folder and compile its code.
+    async fn compile(self: &Arc<Self>, path: PathBuf) -> Result<(WasmPlugin, PluginFolder)> {
+        let inner = self.clone();
+        blocking(move || {
+            let folder = PluginFolder::read(&path)?;
+            let logs = &inner.folders()?.logs;
+            let mut runtime = inner.runtime.lock().unwrap();
+            let runtime = match &mut *runtime {
+                Some(runtime) => runtime,
+                none => none.insert(Runtime::new()?),
+            };
+            Ok((WasmPlugin::compile(runtime, &folder, logs)?, folder))
+        })
+        .await
+    }
+}
+
+/// Run something that blocks the thread it is on.
+#[cfg(feature = "wasm")]
+async fn blocking<T: Send + 'static>(
+    work: impl FnOnce() -> Result<T> + Send + 'static,
+) -> Result<T> {
+    tokio::task::spawn_blocking(work)
+        .await
+        .map_err(|e| Error::Plugin(e.to_string()))?
 }
 
 #[async_trait]
@@ -50,19 +147,26 @@ impl PluginManager for LocalPluginManager {
         let name = config.name;
         validate_namespace(&name)?;
         let _loading = self.0.loading.lock().await;
-        if self.0.plugins.read().unwrap().contains_key(&name) {
+        if self.0.is_loaded(&name) {
             return Err(Error::AlreadyExists(format!("plugin `{name}`")));
         }
+        let settings_config = Value::Object(settings.config.clone());
         let actions = config
             .actions
             .into_iter()
-            .map(|action| ActionDef {
-                action: Action {
-                    namespace: name.clone(),
-                    name: action.name,
-                    spec: action.spec,
-                },
-                config: action.config,
+            .map(|mut action| {
+                // Not for a config that is no object: `add` refuses those.
+                if action.config.is_object() {
+                    json_patch::merge(&mut action.config, &settings_config);
+                }
+                ActionDef {
+                    action: Action {
+                        namespace: name.clone(),
+                        name: action.name,
+                        spec: action.spec,
+                    },
+                    config: action.config,
+                }
             })
             .collect();
         self.0.actions.add(actions).await?;
@@ -72,6 +176,41 @@ impl PluginManager for LocalPluginManager {
         };
         self.0.plugins.write().unwrap().insert(name, loaded);
         Ok(())
+    }
+
+    #[cfg(feature = "wasm")]
+    async fn load_folder(&self, folder: &Path, settings: PluginSettings) -> Result<PluginInfo> {
+        let folders = self.0.folders()?;
+        let path = folders.plugins.join(folder);
+        let (plugin, folder) = self.0.compile(path).await?;
+        self.load_wasm(plugin, &folder, settings).await
+    }
+
+    #[cfg(feature = "wasm")]
+    async fn install(&self, source: &Path, settings: PluginSettings) -> Result<PluginInfo> {
+        let folders = self.0.folders()?;
+        // One at a time, since each one rewrites `plugins.json`.
+        let _installing = self.0.installing.lock().await;
+        let (source, plugins_dir) = (source.to_owned(), folders.plugins.clone());
+        let staging = blocking(move || Staging::copy(&source, &plugins_dir)).await?;
+        let (plugin, folder) = self.0.compile(staging.folder().to_owned()).await?;
+        if self.0.is_loaded(&folder.name) {
+            return Err(Error::AlreadyExists(format!("plugin `{}`", folder.name)));
+        }
+        let installed = staging.install(&folder.name, &settings)?;
+        let info = self.load_wasm(plugin, &folder, settings).await?;
+        installed.keep();
+        Ok(info)
+    }
+
+    #[cfg(not(feature = "wasm"))]
+    async fn load_folder(&self, _folder: &Path, _settings: PluginSettings) -> Result<PluginInfo> {
+        Err(no_wasm())
+    }
+
+    #[cfg(not(feature = "wasm"))]
+    async fn install(&self, _source: &Path, _settings: PluginSettings) -> Result<PluginInfo> {
+        Err(no_wasm())
     }
 
     async fn list(&self) -> Result<Vec<String>> {
@@ -84,6 +223,15 @@ impl PluginManager for LocalPluginManager {
 }
 
 impl Inner {
+    /// Whether a plugin has this name, in any case: a plugin's name is also that
+    /// of its folder and log file, which on Windows ignore case.
+    fn is_loaded(&self, name: &str) -> bool {
+        let plugins = self.plugins.read().unwrap();
+        plugins
+            .keys()
+            .any(|loaded| loaded.eq_ignore_ascii_case(name))
+    }
+
     /// Run an action for a caller that has been found to be allowed to. `visible`
     /// is what that caller may see, and `depth` counts this action.
     async fn run(
@@ -115,15 +263,30 @@ impl Inner {
         let runner = Runner {
             inner: self.clone(),
             plugin: plugin.to_owned(),
-            settings: loaded.settings,
+            settings: loaded.settings.clone(),
             depth,
         };
         let ctx = ExecContext::new(caller, visible, config, Arc::new(runner));
-        let output = loaded.plugin.exec(&ctx, action, input).await?;
+        let running = loaded.plugin.exec(&ctx, action, input);
+        let output = match loaded.settings.timeout_seconds {
+            Some(seconds) => tokio::time::timeout(Duration::from_secs(seconds.get()), running)
+                .await
+                .map_err(|_| {
+                    Error::Plugin(format!(
+                        "`{plugin}/{action}` took longer than {seconds} seconds"
+                    ))
+                })?,
+            None => running.await,
+        }?;
         check_output(spec.output_schema.as_ref(), &output)
             .map_err(|e| Error::Plugin(format!("bad result from `{plugin}/{action}`: {e}")))?;
         Ok(output)
     }
+}
+
+#[cfg(not(feature = "wasm"))]
+fn no_wasm() -> Error {
+    Error::Plugin("built without the `wasm` feature".into())
 }
 
 fn check_output(schema: Option<&Value>, output: &Value) -> Result<()> {

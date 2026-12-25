@@ -5,10 +5,12 @@ mod common;
 use std::sync::Arc;
 
 use app_core::{
-    actions::LocalActionManager, docs::LocalDocManager, llm::UnavailableLLM, transcription::UnavailableTranscriber, AudioClip,
-    Error, GenerateOptions, ListQuery, LocalManager, LocalPluginManager, Manager, ManagerConfig, ModelStatus, Scope,
+    actions::LocalActionManager, docs::LocalDocManager, llm::UnavailableLLM, transcription::UnavailableTranscriber, ActionSpec, AudioClip,
+    Error, ExecContext, GenerateOptions, ListQuery, LocalManager, LocalPluginManager, Manager, ManagerConfig, ModelStatus,
+    Plugin, PluginAction, PluginConfig, PluginManager, Result, Scope,
 };
-use serde_json::json;
+use async_trait::async_trait;
+use serde_json::{json, Value};
 
 #[cfg_attr(not(any(feature = "llm", feature = "transcription")), allow(unused_mut))]
 fn without_models(data_dir: &std::path::Path) -> ManagerConfig {
@@ -59,6 +61,101 @@ async fn built_in_plugins_run_through_the_manager() {
     plugins.exec("docs", "create", input).await.unwrap();
     let stored = manager.docs().get("docs", Scope::Namespace, "n1").await.unwrap();
     assert_eq!(stored.unwrap().contents["title"], "Hi");
+}
+
+/// A plugin written in Rust that returns its config.
+struct Echo;
+
+#[async_trait]
+impl Plugin for Echo {
+    fn get_config(&self) -> PluginConfig {
+        let spec = ActionSpec::new("Show config", json!({"type": "object"})).output(json!({}));
+        let action = PluginAction::new("config", spec).config(json!({"a": 1, "b": 1, "c": 1}));
+        PluginConfig {
+            name: "echo".into(),
+            actions: vec![action],
+        }
+    }
+
+    async fn exec(&self, ctx: &ExecContext, _action: &str, _input: Value) -> Result<Value> {
+        if ctx.config()["sleep"] == true {
+            tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+        }
+        Ok(ctx.config().clone())
+    }
+}
+
+/// Start with this `plugins.json`, and [`Echo`] available.
+async fn start_listing(plugins: &str) -> LocalManager {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir(dir.path().join("plugins")).unwrap();
+    std::fs::write(dir.path().join("plugins/plugins.json"), plugins).unwrap();
+    LocalManager::start_with(without_models(dir.path()), |_| vec![Arc::new(Echo)])
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn internal_plugins_load_when_listed_and_get_their_settings() {
+    let manager = start_listing(r#"{"plugins": []}"#).await;
+    assert_eq!(manager.plugins().list().await.unwrap(), ["actions", "docs"]);
+
+    let listed = r#"{"plugins": [{"internal": "echo", "config": {"b": 2, "c": null, "d": 2}}]}"#;
+    let manager = start_listing(listed).await;
+    let config = manager.plugins().exec("echo", "config", json!({})).await;
+    assert_eq!(config.unwrap(), json!({"a": 1, "b": 2, "d": 2}));
+}
+
+#[tokio::test]
+async fn bad_entries_are_skipped() {
+    let manager = start_listing(
+        r#"{"plugins": [
+            {"internal": "unknown"},
+            {"path": "missing"},
+            {},
+            {"path": "x", "internal": "echo"},
+            {"internal": "echo", "typo": 1},
+            {"internal": "echo", "allowed_actions": ["nonsense"]},
+            {"internal": "docs", "config": {"x": 1}},
+            {"internal": "echo"},
+            {"internal": "echo"}
+        ]}"#,
+    )
+    .await;
+    let names = manager.plugins().list().await.unwrap();
+    assert_eq!(names, ["actions", "docs", "echo"]);
+    let config = manager.actions().get_config("docs", "get").await.unwrap();
+    assert_eq!(config, Some(json!({"x": 1})));
+
+    let manager = start_listing("not json").await;
+    assert_eq!(manager.plugins().list().await.unwrap(), ["actions", "docs"]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_plugin_that_exceeds_its_time_limit_fails() {
+    let plugins = LocalPluginManager::new(Arc::new(
+        LocalActionManager::open(Vec::new()).await.unwrap(),
+    ));
+    let settings = json!({"timeout_seconds": 5, "config": {"sleep": true}});
+    let settings = serde_json::from_value(settings).unwrap();
+    plugins.load(Arc::new(Echo), settings).await.unwrap();
+    let error = plugins.exec("echo", "config", json!({})).await.unwrap_err();
+    assert!(matches!(&error, Error::Plugin(m) if m.contains("5 seconds")), "{error}");
+}
+
+#[tokio::test]
+async fn config_json_moves_the_folders() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = r#"{"data_dir": "data", "models_dir": "big", "plugins_dir": "addons"}"#;
+    std::fs::write(dir.path().join("config.json"), config).unwrap();
+    let config = ManagerConfig::load(dir.path()).unwrap();
+    assert_eq!(config.db_path, dir.path().join("data/app.db"));
+    assert_eq!(config.plugins.plugins, dir.path().join("addons"));
+    assert_eq!(config.plugins.logs, dir.path().join("data/logs/plugins"));
+    #[cfg(feature = "llm")]
+    assert_eq!(config.llm.unwrap().model_dir, dir.path().join("big"));
+    #[cfg(feature = "transcription")]
+    assert_eq!(config.transcription.unwrap().model_dir, dir.path().join("big"));
 }
 
 #[tokio::test]

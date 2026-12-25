@@ -7,8 +7,8 @@ integrations include Facebook, Gmail, Reddit and LiveJournal.
 What exists so far is the base: a namespaced document store with search
 (DocManager), a registry of actions (ActionManager), plugins that implement
 actions (PluginManager), a local LLM (llama.cpp) and speech-to-text
-(sherpa-onnx + SenseVoice). Choosing actions from commands, and plugins written
-in WASM, come later.
+(sherpa-onnx + SenseVoice). Plugins are written in Rust and compiled in, or in
+WASM and installed. Choosing actions from commands comes later.
 
 The project started as a copy of
 [template-app](https://github.com/praeus/template-app).
@@ -24,12 +24,15 @@ crates/app-core/      local implementations (no Tauri dependency); re-exports th
   src/docs/           LocalDocManager (libSQL), field paths
   src/actions/        LocalActionManager (in-memory libSQL)
   src/plugins/        LocalPluginManager, and the built-in DocPlugin and
-                      ActionPlugin
+                      ActionPlugin; wasm/ loads, runs and installs WASM plugins
+  src/config.rs       config.json
   src/llm/            LocalLLMManager (llama.cpp)
   src/transcription/  LocalTranscriptionManager (sherpa-onnx)
   src/models.rs       model download
-  tests/              docs, actions, plugins, llm, transcription and manager
-                      tests
+  tests/              docs, actions, plugins, wasm, llm, transcription and
+                      manager tests
+wit/plugin.wit        the interfaces between the app and WASM plugins
+plugins/hello/        a sample WASM plugin
 src-tauri/            the Tauri app: starts LocalManager, exposes it as commands
   gen/android/        generated Android project (`tauri android init`)
 ui/                   placeholder frontend (static HTML)
@@ -139,6 +142,8 @@ namespace of its actions, so the action `get` of the plugin `docs` is `docs/get`
 |---|---|
 | `load(plugin, settings)` | registers the plugin's actions with ActionManager, all or none |
 | `list()` | names of the loaded plugins |
+| `load_folder(folder, settings)` | loads a WASM plugin from a folder |
+| `install(source, settings)` | copies a WASM plugin from a zip file or folder into the plugins folder, lists it in `plugins.json`, and loads it |
 | `exec(plugin, action, input)` | runs any action for the UI or other trusted code |
 
 `exec` checks the input against the action's input schema before the plugin sees
@@ -198,6 +203,92 @@ let allowed = AllowedActions::parse(["docs/get"])?;
 manager.plugins().load(Arc::new(Gmail), PluginSettings::new(allowed)).await?;
 ```
 
+To have `plugins.json` decide whether such a plugin loads, pass it to
+`LocalManager::start_with` instead.
+
+### Folders and config files
+
+The app only reads these files, except that `install` adds to `plugins.json`.
+Relative paths start from the folder of the file they are in.
+
+`config.json` in the app data folder is optional, as are its keys. These are the
+defaults:
+
+```json
+{ "data_dir": ".", "models_dir": "models", "plugins_dir": "plugins" }
+```
+
+The data folder holds `app.db` and `logs/plugins/<plugin>.log`. The models folder
+holds the LLM and transcription models. If only `data_dir` is set, it is `models` in
+the data folder. After changing either, move the model files too, or they are
+downloaded again.
+
+`plugins.json` in the plugins folder lists what to load at startup:
+
+```json
+{
+  "plugins": [
+    { "path": "hello", "allowed_actions": ["docs/create"], "config": { "greeting": "Hi" } },
+    { "path": "C:/dev/gmail", "allowed_actions": ["docs/*"], "timeout_seconds": 300 },
+    { "internal": "my_rust_plugin" }
+  ]
+}
+```
+
+- `path` is the folder of a WASM plugin. `internal` is the name of one compiled in
+  and passed to `LocalManager::start_with`. `docs` and `actions` load even when not
+  listed.
+- `config` is merged into the config of each of the plugin's actions, and wins.
+- `timeout_seconds` limits each call, including the actions it runs. WASM plugins
+  have 120 by default, and those in Rust no limit.
+
+An entry that cannot be loaded is logged and skipped.
+
+### WASM plugins
+
+A plugin is a folder of these files. See `plugins/hello` for an example.
+
+| | |
+|---|---|
+| `plugin.json` | `name`, and optionally `requested_actions` and `config` for all actions |
+| `metadata.json` | `version`, `description`, `author`, `created_at`, all optional |
+| `actions.json` | a list of actions: `name`, `wasm` (the binary), `target` (what the binary calls the action), `description`, `phrases`, `input_schema`, `output_schema`, `created_at`, `config`, `ephemeral` |
+| `*.wasm` | WASM components that implement the world in `wit/plugin.wit` |
+
+A binary exports `exec(target, input)`. The app gives it `exec` to run other
+actions, `get-config`, and `log`. JSON crosses as text.
+
+- **Permissions.** `requested_actions` only says what the plugin would like. What it
+  gets is `allowed_actions` in `plugins.json`. `load_folder` and `install` return
+  those it asked for and did not get.
+- **Limits.** A plugin has no files, network or environment variables, and at most
+  256 MB of memory. If it crashes or takes too long, that call fails.
+- **Memory.** Each call gets a fresh instance, so calls can run at the same time and
+  nothing is remembered; keep state in documents. Actions with `"ephemeral": true`
+  instead share an instance, with its memory, with the other ephemeral actions of
+  their plugin. It lasts until the app closes, or one of them crashes or takes too
+  long. A plugin runs one ephemeral action at a time: another started meanwhile
+  fails with `busy`, even if the first one started it. Its other actions are not
+  affected. Memory cannot be shared between binaries, so ephemeral actions with
+  different `wasm` files each have their own.
+- **Logs.** `log` messages, whatever the plugin prints, and crashes go to its log
+  file. At 5 MB it becomes `<plugin>.old.log`.
+
+Plugins cannot be updated or removed from the app yet. To do so, close it and change
+the plugins folder and `plugins.json`.
+
+To package the sample, or your own plugin with the same layout, and install it:
+
+```
+rustup target add wasm32-wasip2
+cargo run -p app-core --no-default-features --features wasm --example package_plugin -- plugins/hello
+```
+
+```js
+await invoke("plugin_install", { path: "C:/.../plugins/hello/dist/hello.zip", allowedActions: ["docs/create"] });
+await invoke("plugin_exec", { plugin: "hello", action: "greet", input: { name: "Bob" } }); // "Hello, Bob!"
+```
+
 ### LLMManager
 
 `prompt(text, options) -> String` and `prompt_stream(text, options) ->
@@ -218,13 +309,15 @@ with SenseVoice int8 (~240 MB, zh/en/ja/ko/yue). SenseVoice is an offline
 model, so there is no streaming; sherpa-onnx's VAD could chunk live audio
 into clips if that is needed later.
 
-Models are stored under `<app data dir>/models`.
+Models are downloaded to the models folder and loaded from it: see
+[Folders and config files](#folders-and-config-files).
 
 ## Tauri commands
 
 `schema_put/get/delete/list`, `doc_create/get/set/get_field/set_field/
 remove_field/merge_upsert/exists/delete/verify/list/search`,
-`action_get/list/search`, `plugin_list`, `plugin_exec`, `llm_status`,
+`action_get/list/search`, `plugin_list`, `plugin_exec`, `plugin_install`,
+`llm_status`,
 `llm_prompt`, `llm_prompt_stream` (streams `{event: "token" | "done" |
 "error"}` over a `Channel`), `transcription_status`, `transcribe` (samples +
 sample rate), `transcribe_wav`. The `doc_*`
@@ -264,7 +357,10 @@ npm run tauri android build -- --target aarch64 --apk  # Android
 cargo test -p app-core                       # fast tests (no model downloads)
 cargo test -p app-core -- --include-ignored  # also the model tests
 cargo test -p app-core --no-default-features # documents, actions and plugins only, no native ML deps
+cargo test -p app-core --no-default-features --features wasm # also WASM plugins
 ```
+
+The WASM tests build two plugins, which needs `rustup target add wasm32-wasip2`.
 
 The model tests download ~730 MB into `target/test-models` once (override
 with `APP_CORE_MODEL_DIR`).

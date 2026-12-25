@@ -8,9 +8,12 @@ use serde::{Deserialize, Serialize};
 pub use app_surface::Manager;
 
 use crate::actions::{ActionManager, LocalActionManager};
+use crate::config::Folders;
 use crate::docs::{DocManager, LocalDocManager};
 use crate::llm::{LLMManager, UnavailableLLM};
-use crate::plugins::{load_builtin, LocalPluginManager, PluginManager};
+use crate::plugins::{
+    builtin, load_listed, LocalPluginManager, Plugin, PluginFolders, PluginManager,
+};
 use crate::transcription::{TranscriptionManager, UnavailableTranscriber};
 use crate::Result;
 
@@ -23,6 +26,7 @@ pub use crate::transcription::TranscriberConfig;
 pub struct ManagerConfig {
     /// SQLite database file.
     pub db_path: PathBuf,
+    pub plugins: PluginFolders,
     /// `None` disables the LLM.
     #[cfg(feature = "llm")]
     pub llm: Option<LlmConfig>,
@@ -32,18 +36,34 @@ pub struct ManagerConfig {
 }
 
 impl ManagerConfig {
-    /// Everything enabled with default models: the database at
-    /// `<data_dir>/app.db` and models under `<data_dir>/models`.
-    pub fn new(data_dir: impl Into<PathBuf>) -> Self {
-        let data_dir = data_dir.into();
+    /// Everything enabled with default models, and everything stored in
+    /// `app_dir`: see [`ManagerConfig::in_folders`].
+    pub fn new(app_dir: impl Into<PathBuf>) -> Self {
+        Self::in_folders(&Folders::new(app_dir))
+    }
+
+    /// Like [`ManagerConfig::new`], with the folders that `config.json` in
+    /// `app_dir` sets, if there is one.
+    pub fn load(app_dir: impl Into<PathBuf>) -> Result<Self> {
+        Ok(Self::in_folders(&Folders::load(app_dir)?))
+    }
+
+    /// Everything enabled with default models, kept in the models folder. The data
+    /// folder has the database at `app.db` and plugin logs under `logs/plugins`.
+    pub fn in_folders(folders: &Folders) -> Self {
+        let data_dir = &folders.data;
         #[cfg(any(feature = "llm", feature = "transcription"))]
-        let models = data_dir.join("models");
+        let models = &folders.models;
         Self {
             db_path: data_dir.join("app.db"),
+            plugins: PluginFolders {
+                plugins: folders.plugins.clone(),
+                logs: data_dir.join("logs").join("plugins"),
+            },
             #[cfg(feature = "llm")]
-            llm: Some(LlmConfig::new(&models)),
+            llm: Some(LlmConfig::new(models)),
             #[cfg(feature = "transcription")]
-            transcription: Some(TranscriberConfig::new(&models)),
+            transcription: Some(TranscriberConfig::new(models)),
         }
     }
 }
@@ -61,14 +81,28 @@ impl LocalManager {
     /// Open the database and start the model services. Models download and
     /// load in the background, so this returns as soon as the database is
     /// open; use `wait_ready` or `status` on the sub-managers to follow them.
-    /// The built-in plugins are loaded; load others through
-    /// [`Manager::plugins`].
+    /// The built-in plugins are loaded, and those that `plugins.json` lists; load
+    /// others through [`Manager::plugins`].
     /// Must be called inside a tokio runtime.
     pub async fn start(config: ManagerConfig) -> Result<Self> {
+        Self::start_with(config, |_| Vec::new()).await
+    }
+
+    /// Like [`LocalManager::start`], with more plugins written in Rust. They load
+    /// only if `plugins.json` lists them, as `{"internal": "<name>"}`.
+    ///
+    /// `internal` is given the manager, whose services are started but which has
+    /// no plugins yet, for plugins that use those services.
+    pub async fn start_with(
+        config: ManagerConfig,
+        internal: impl FnOnce(&dyn Manager) -> Vec<Arc<dyn Plugin>>,
+    ) -> Result<Self> {
         let docs: Arc<dyn DocManager> = Arc::new(LocalDocManager::open(&config.db_path).await?);
         let actions: Arc<dyn ActionManager> = Arc::new(LocalActionManager::open(Vec::new()).await?);
-        let plugins: Arc<dyn PluginManager> = Arc::new(LocalPluginManager::new(actions.clone()));
-        load_builtin(&*plugins, docs.clone(), actions.clone()).await?;
+        let plugins: Arc<dyn PluginManager> = Arc::new(LocalPluginManager::with_folders(
+            actions.clone(),
+            config.plugins.clone(),
+        ));
 
         #[cfg(feature = "llm")]
         let llm: Arc<dyn LLMManager> = match config.llm {
@@ -76,9 +110,8 @@ impl LocalManager {
             None => Arc::new(UnavailableLLM("the LLM is disabled".into())),
         };
         #[cfg(not(feature = "llm"))]
-        let llm: Arc<dyn LLMManager> = Arc::new(UnavailableLLM(
-            "built without the `llm` feature".into(),
-        ));
+        let llm: Arc<dyn LLMManager> =
+            Arc::new(UnavailableLLM("built without the `llm` feature".into()));
 
         #[cfg(feature = "transcription")]
         let transcription: Arc<dyn TranscriptionManager> = match config.transcription {
@@ -90,7 +123,15 @@ impl LocalManager {
             "built without the `transcription` feature".into(),
         ));
 
-        Ok(Self::from_parts(docs, actions, plugins, llm, transcription))
+        let manager = Self::from_parts(docs, actions, plugins, llm, transcription);
+        load_listed(
+            &*manager.plugins,
+            &config.plugins.plugins,
+            builtin(manager.docs(), manager.actions()),
+            internal(&manager),
+        )
+        .await?;
+        Ok(manager)
     }
 
     /// Assemble a manager from any implementations (local, remote or fakes).

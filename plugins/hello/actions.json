@@ -1,0 +1,32 @@
+[
+  {
+    "name": "greet",
+    "wasm": "hello.wasm",
+    "target": "greet",
+    "description": "Greet someone by name",
+    "phrases": ["say hello to Bob", "greet Alice"],
+    "input_schema": {
+      "type": "object",
+      "properties": { "name": { "type": "string", "description": "Who to greet" } },
+      "required": ["name"],
+      "additionalProperties": false
+    },
+    "output_schema": { "type": "string" },
+    "created_at": 1798156800000
+  },
+  {
+    "name": "save_greeting",
+    "wasm": "hello.wasm",
+    "target": "save_greeting",
+    "description": "Greet someone and keep the greeting as a document. Returns the document's name",
+    "phrases": ["save a greeting for Bob"],
+    "input_schema": {
+      "type": "object",
+      "properties": { "name": { "type": "string", "description": "Who to greet" } },
+      "required": ["name"],
+      "additionalProperties": false
+    },
+    "output_schema": { "type": "string" },
+    "created_at": 1798156800000
+  }
+]

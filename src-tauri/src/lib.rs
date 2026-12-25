@@ -22,9 +22,9 @@ pub fn run() {
 
     tauri::Builder::default()
         .setup(|app| {
-            let data_dir = app.path().app_data_dir()?;
-            tracing::info!("data directory: {}", data_dir.display());
-            let config = ManagerConfig::new(data_dir);
+            let app_dir = app.path().app_data_dir()?;
+            tracing::info!("app data directory: {}", app_dir.display());
+            let config = ManagerConfig::load(app_dir)?;
             // Opens the database; the models download and load in the background.
             let manager = tauri::async_runtime::block_on(LocalManager::start(config))?;
             app.manage(AppState(Arc::new(manager)));
@@ -52,6 +52,7 @@ pub fn run() {
             commands::action_search,
             commands::plugin_list,
             commands::plugin_exec,
+            commands::plugin_install,
             commands::llm_status,
             commands::llm_prompt,
             commands::llm_prompt_stream,

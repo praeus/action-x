@@ -3,9 +3,11 @@
 //! Arguments arrive camelCased from JavaScript (`invoke("doc_get_field",
 //! { namespace, name, path })`); errors are `{ kind, message, details }` objects.
 
+use std::path::PathBuf;
+
 use app_core::{
-    Action, ActionHit, ActionQuery, AudioClip, Document, GenerateOptions, ListQuery, ModelStatus, Page, Scope, SearchHit,
-    Transcript,
+    Action, ActionHit, ActionQuery, AllowedActions, AudioClip, Document, GenerateOptions, ListQuery, ModelStatus, Page, PluginInfo,
+    PluginSettings, Scope, SearchHit, Transcript,
 };
 use futures::StreamExt;
 use serde::Serialize;
@@ -286,6 +288,18 @@ pub async fn plugin_exec(
 ) -> Result<Value> {
     let input = input.unwrap_or_else(|| json!({}));
     state.0.plugins().exec(&plugin, &action, input).await
+}
+
+/// Install a plugin from a zip file or a folder, and load it. It may run only the
+/// `allowed_actions` it is given; the result tells which it asked for in vain.
+#[tauri::command]
+pub async fn plugin_install(
+    state: State<'_, AppState>,
+    path: PathBuf,
+    allowed_actions: Option<AllowedActions>,
+) -> Result<PluginInfo> {
+    let settings = PluginSettings::new(allowed_actions.unwrap_or_default());
+    state.0.plugins().install(&path, settings).await
 }
 
 // ----- llm ---------------------------------------------------------------
