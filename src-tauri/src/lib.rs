@@ -7,7 +7,7 @@ mod plugins;
 use std::sync::Arc;
 
 use acx_secrets::{KeyringStore, SecretStore};
-use app_core::{LocalManager, Manager, ManagerConfig};
+use app_core::{Folders, LocalManager, Manager, ManagerConfig};
 use tauri::Manager as _;
 
 /// Shared with every command.
@@ -29,7 +29,7 @@ pub fn run() {
         .setup(|app| {
             let app_dir = app.path().app_data_dir()?;
             tracing::info!("app data directory: {}", app_dir.display());
-            let config = ManagerConfig::load(app_dir)?;
+            let config = ManagerConfig::in_folders(&Folders::init(app_dir, &plugins::STANDARD)?);
             // Opens the database; the models download and load in the background.
             let secrets: Arc<dyn SecretStore> =
                 Arc::new(KeyringStore::new(app.config().identifier.clone()));

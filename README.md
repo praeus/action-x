@@ -210,7 +210,8 @@ To have `plugins.json` decide whether such a plugin loads, pass it to
 
 ### Folders and config files
 
-The app only reads these files, except that `install` adds to `plugins.json`.
+The app writes these files on its first start if they are missing. After that it only
+reads them, except that `install` adds to `plugins.json`.
 Relative paths start from the folder of the file they are in.
 
 `config.json` in the app data folder is optional, as are its keys. These are the
@@ -221,9 +222,10 @@ defaults:
 ```
 
 The data folder holds `app.db` and `logs/plugins/<plugin>.log`. The models folder
-holds the LLM and transcription models. If only `data_dir` is set, it is `models` in
-the data folder. After changing either, move the model files too, or they are
-downloaded again.
+holds the LLM and transcription models. If `models_dir` is left out, it is `models` in
+the data folder; the file that the Tauri app writes sets it, so there the models stay in
+place when only `data_dir` changes. After moving the models folder, move the model files
+too, or they are downloaded again.
 
 `plugins.json` in the plugins folder lists what to load at startup:
 
@@ -245,6 +247,12 @@ downloaded again.
   have 120 by default, and those in Rust no limit.
 
 An entry that cannot be loaded is logged and skipped.
+
+The Tauri app lists all of its compiled-in plugins in the file it writes, so they are on
+by default. Remove an entry to turn a plugin off. It stays off, because an existing file
+is never changed; for the same reason, plugins that a later version adds must be listed
+by hand, and the log names those that are not. An app built on `LocalManager` alone
+writes no files and loads only what is listed. Call `Folders::init` for the same defaults.
 
 ### WASM plugins
 
@@ -296,7 +304,8 @@ await invoke("plugin_exec", { plugin: "hello", action: "greet", input: { name: "
 A plugin can live in its own crate, which needs only `app-surface` (with
 `schemars`). To add one to the app, return it from `internal` in
 `src-tauri/src/plugins.rs`. It loads if `plugins.json` lists
-it, as in `{ "internal": "http" }`. The app has these:
+it, as in `{ "internal": "http" }`. Add it to `STANDARD` there too, for new
+installations to list it. The app has these, all on by default:
 
 | Crate | Plugin | Actions |
 |---|---|---|

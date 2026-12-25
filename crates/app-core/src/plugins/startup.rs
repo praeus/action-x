@@ -106,6 +106,13 @@ pub async fn load_listed(
         };
         plugins.load(plugin, settings).await?;
     }
+    for plugin in &internal {
+        let name = plugin.get_config().name;
+        let lists = |(source, _): &(Source, _)| matches!(source, Source::Internal(n) if *n == name);
+        if !listed.iter().any(lists) {
+            tracing::info!("plugin {name} is available but {PLUGINS_FILE} does not list it");
+        }
+    }
     for (source, settings) in listed {
         let (name, result) = match source {
             Source::Folder(path) => {

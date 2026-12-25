@@ -11,6 +11,21 @@ use acx_secrets::{SecretStore, SecretsPlugin};
 use acx_transcription::TranscriptionPlugin;
 use app_core::{Manager, Plugin};
 
+/// The plugins that the first start lists in `plugins.json`, so that they are on
+/// unless the user removes them: all of [`internal`].
+///
+/// `browser` and `forms` are among them although they do nothing yet. Files are not
+/// changed once written, so they would otherwise stay off when the UI has them.
+pub const STANDARD: [&str; 7] = [
+    HttpPlugin::NAME,
+    EnvPlugin::NAME,
+    SecretsPlugin::NAME,
+    LlmPlugin::NAME,
+    TranscriptionPlugin::NAME,
+    BrowserPlugin::NAME,
+    FormsPlugin::NAME,
+];
+
 /// The plugins compiled into the app. Each loads only if `plugins.json` lists it.
 pub fn internal(manager: &dyn Manager, secrets: Arc<dyn SecretStore>) -> Vec<Arc<dyn Plugin>> {
     let mut plugins: Vec<Arc<dyn Plugin>> = vec![

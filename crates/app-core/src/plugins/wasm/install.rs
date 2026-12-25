@@ -1,13 +1,14 @@
 //! Copying a plugin into the plugins folder and listing it in `plugins.json`.
 
 use std::fs::{self, File};
-use std::io::{ErrorKind, Read, Write};
+use std::io::{ErrorKind, Read};
 use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value};
 use zip::ZipArchive;
 
 use super::folder::PLUGIN_FILE;
+use crate::config::replace_file;
 use crate::plugins::startup::{PluginsFile, PLUGINS_FILE};
 use crate::plugins::PluginSettings;
 use crate::{Error, Result};
@@ -143,16 +144,6 @@ impl Drop for Installed {
             }
         }
     }
-}
-
-/// Write a whole file or leave it as it was.
-fn replace_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    let new = path.with_extension("json.new");
-    let mut file = File::create(&new)?;
-    file.write_all(bytes)?;
-    file.sync_all()?;
-    drop(file);
-    fs::rename(new, path)
 }
 
 /// How much has been copied.
