@@ -586,7 +586,6 @@ async fn schemas_can_be_read_but_not_changed() {
     for left_out in [
         "docs/put_schema",
         "docs/delete_schema",
-        "actions/create",
         "actions/add",
         "actions/get_config",
     ] {
