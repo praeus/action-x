@@ -67,6 +67,10 @@ pub enum Error {
     #[error("plugin error: {0}")]
     Plugin(String),
 
+    /// An ephemeral plugin is running an action, and takes one at a time.
+    #[error("busy: {0}")]
+    Busy(String),
+
     /// The service's background task is gone (shut down or panicked).
     #[error("service stopped: {0}")]
     ServiceStopped(&'static str),
@@ -103,6 +107,7 @@ impl Error {
             Error::Audio(_) => "audio",
             Error::NotAllowed(_) => "not_allowed",
             Error::Plugin(_) => "plugin",
+            Error::Busy(_) => "busy",
             Error::ServiceStopped(_) => "service_stopped",
         }
     }

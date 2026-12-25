@@ -1,13 +1,18 @@
 //! [`PluginManager`] for plugins running in this process.
 
 use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
+use std::time::Duration;
 
 use async_trait::async_trait;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::sync::Mutex;
 
-use super::{ActionRunner, AllowedActions, ExecContext, Plugin, PluginManager, PluginSettings};
+use super::{
+    ActionRunner, AllowedActions, ExecContext, Plugin, PluginInfo, PluginManager, PluginSettings,
+};
 use crate::name::validate_namespace;
 use crate::schema::{compile, validate_with};
 use crate::{Action, ActionDef, ActionManager, Error, Result};
@@ -16,11 +21,22 @@ use crate::{Action, ActionDef, ActionManager, Error, Result};
 /// loop fail instead of overflowing the stack.
 const MAX_DEPTH: usize = 16;
 
+/// The folders that plugins are installed in and log to.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PluginFolders {
+    /// Holds the installed plugins and `plugins.json`.
+    pub plugins: PathBuf,
+    /// Holds a log file for each plugin.
+    pub logs: PathBuf,
+}
+
 /// [`PluginManager`] that calls plugins directly.
 pub struct LocalPluginManager(Arc<Inner>);
 
 struct Inner {
     actions: Arc<dyn ActionManager>,
+    /// `None` if plugins cannot be loaded from folders.
+    folders: Option<PluginFolders>,
     plugins: RwLock<BTreeMap<String, Loaded>>,
     /// Held while loading, so two plugins cannot claim one name.
     loading: Mutex<()>,
@@ -34,9 +50,21 @@ struct Loaded {
 
 impl LocalPluginManager {
     /// A manager with no plugins, which will register their actions in `actions`.
+    /// It loads only plugins written in Rust.
     pub fn new(actions: Arc<dyn ActionManager>) -> Self {
+        Self::build(actions, None)
+    }
+
+    /// Like [`LocalPluginManager::new`], and can also load plugins from folders
+    /// and install them.
+    pub fn with_folders(actions: Arc<dyn ActionManager>, folders: PluginFolders) -> Self {
+        Self::build(actions, Some(folders))
+    }
+
+    fn build(actions: Arc<dyn ActionManager>, folders: Option<PluginFolders>) -> Self {
         Self(Arc::new(Inner {
             actions,
+            folders,
             plugins: RwLock::default(),
             loading: Mutex::default(),
         }))
@@ -53,16 +81,23 @@ impl PluginManager for LocalPluginManager {
         if self.0.plugins.read().unwrap().contains_key(&name) {
             return Err(Error::AlreadyExists(format!("plugin `{name}`")));
         }
+        let settings_config = Value::Object(settings.config.clone());
         let actions = config
             .actions
             .into_iter()
-            .map(|action| ActionDef {
-                action: Action {
-                    namespace: name.clone(),
-                    name: action.name,
-                    spec: action.spec,
-                },
-                config: action.config,
+            .map(|mut action| {
+                // Not for a config that is no object: `add` refuses those.
+                if action.config.is_object() {
+                    json_patch::merge(&mut action.config, &settings_config);
+                }
+                ActionDef {
+                    action: Action {
+                        namespace: name.clone(),
+                        name: action.name,
+                        spec: action.spec,
+                    },
+                    config: action.config,
+                }
             })
             .collect();
         self.0.actions.add(actions).await?;
@@ -72,6 +107,14 @@ impl PluginManager for LocalPluginManager {
         };
         self.0.plugins.write().unwrap().insert(name, loaded);
         Ok(())
+    }
+
+    async fn load_folder(&self, _folder: &Path, _settings: PluginSettings) -> Result<PluginInfo> {
+        Err(no_wasm())
+    }
+
+    async fn install(&self, _source: &Path, _settings: PluginSettings) -> Result<PluginInfo> {
+        Err(no_wasm())
     }
 
     async fn list(&self) -> Result<Vec<String>> {
@@ -115,15 +158,29 @@ impl Inner {
         let runner = Runner {
             inner: self.clone(),
             plugin: plugin.to_owned(),
-            settings: loaded.settings,
+            settings: loaded.settings.clone(),
             depth,
         };
         let ctx = ExecContext::new(caller, visible, config, Arc::new(runner));
-        let output = loaded.plugin.exec(&ctx, action, input).await?;
+        let running = loaded.plugin.exec(&ctx, action, input);
+        let output = match loaded.settings.timeout_seconds {
+            Some(seconds) => tokio::time::timeout(Duration::from_secs(seconds.get()), running)
+                .await
+                .map_err(|_| {
+                    Error::Plugin(format!(
+                        "`{plugin}/{action}` took longer than {seconds} seconds"
+                    ))
+                })?,
+            None => running.await,
+        }?;
         check_output(spec.output_schema.as_ref(), &output)
             .map_err(|e| Error::Plugin(format!("bad result from `{plugin}/{action}`: {e}")))?;
         Ok(output)
     }
+}
+
+fn no_wasm() -> Error {
+    Error::Plugin("built without the `wasm` feature".into())
 }
 
 fn check_output(schema: Option<&Value>, output: &Value) -> Result<()> {

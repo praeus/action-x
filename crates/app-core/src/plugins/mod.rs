@@ -4,6 +4,7 @@
 mod actions;
 mod docs;
 mod local;
+mod startup;
 
 use std::sync::Arc;
 
@@ -12,26 +13,33 @@ use schemars::JsonSchema;
 pub use actions::ActionPlugin;
 pub use app_surface::plugins::*;
 pub use docs::DocPlugin;
-pub use local::LocalPluginManager;
+pub use local::{LocalPluginManager, PluginFolders};
+pub use startup::{load_listed, PLUGINS_FILE};
 
 use crate::{ActionManager, ActionSpec, DocManager, Result};
 
-/// Load the plugins every app has: [`DocPlugin`] and [`ActionPlugin`]. They run
-/// no other actions, so they are allowed none.
+/// The plugins every app has: [`DocPlugin`] and [`ActionPlugin`].
+pub fn builtin(
+    docs: Arc<dyn DocManager>,
+    actions: Arc<dyn ActionManager>,
+) -> Vec<Arc<dyn Plugin>> {
+    vec![
+        Arc::new(DocPlugin::new(docs)),
+        Arc::new(ActionPlugin::new(actions)),
+    ]
+}
+
+/// Load the [`builtin`] plugins. They run no other actions, so they are allowed
+/// none.
 pub async fn load_builtin(
     plugins: &dyn PluginManager,
     docs: Arc<dyn DocManager>,
     actions: Arc<dyn ActionManager>,
 ) -> Result<()> {
-    plugins
-        .load(Arc::new(DocPlugin::new(docs)), PluginSettings::default())
-        .await?;
-    plugins
-        .load(
-            Arc::new(ActionPlugin::new(actions)),
-            PluginSettings::default(),
-        )
-        .await
+    for plugin in builtin(docs, actions) {
+        plugins.load(plugin, PluginSettings::default()).await?;
+    }
+    Ok(())
 }
 
 /// When the first built-in actions were created: 2026-12-25 UTC, in Unix

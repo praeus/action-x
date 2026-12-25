@@ -14,6 +14,7 @@
 //! consumes the services should depend on `app-surface` alone.
 
 pub mod actions;
+pub mod config;
 mod db;
 pub mod docs;
 pub mod llm;
@@ -26,6 +27,7 @@ pub mod transcription;
 pub use app_surface::*;
 pub use app_surface::{error, status};
 pub use actions::LocalActionManager;
+pub use config::Folders;
 pub use docs::LocalDocManager;
 pub use manager::{LocalManager, ManagerConfig};
 pub use models::ModelFile;

@@ -1,21 +1,23 @@
 //! Plugins: the code behind actions, and the manager that loads and runs them.
 
 use std::fmt;
+use std::num::NonZeroU64;
+use std::path::Path;
 use std::str::FromStr;
 use std::sync::Arc;
 
 use async_trait::async_trait;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 
 use crate::name::{validate_name, validate_namespace};
 use crate::{ActionSpec, Error, Result};
 
 /// A set of actions and the code that runs them.
 ///
-/// Plugins written in Rust implement this directly. The two methods are the ones
-/// a WASM plugin will export, so an adapter can implement it for those.
+/// Plugins written in Rust implement this directly. For those written in WASM,
+/// see [`PluginManager::load_folder`].
 #[async_trait]
 pub trait Plugin: Send + Sync {
     /// The plugin's name and its actions. Read once, when it is loaded.
@@ -155,6 +157,14 @@ impl AllowedActions {
         self.0.iter().any(|entry| entry.allows(plugin, action))
     }
 
+    /// Whether everything `entry` stands for is allowed.
+    pub fn covers(&self, entry: &AllowedAction) -> bool {
+        match entry {
+            AllowedAction::One { plugin, action } => self.allows(plugin, action),
+            AllowedAction::AllOf { .. } => self.0.contains(entry),
+        }
+    }
+
     pub fn entries(&self) -> &[AllowedAction] {
         &self.0
     }
@@ -166,12 +176,52 @@ impl AllowedActions {
 pub struct PluginSettings {
     #[serde(default)]
     pub allowed_actions: AllowedActions,
+    /// Merged into the config of each of the plugin's actions, as a JSON Merge
+    /// Patch: these values win over the plugin's own, and `null` removes one.
+    #[serde(default, skip_serializing_if = "Map::is_empty")]
+    pub config: Map<String, Value>,
+    /// How long one call of an action may take, including the actions it runs.
+    /// Left out, a plugin written in Rust has no limit and one loaded from a
+    /// folder has [`DEFAULT_TIMEOUT_SECONDS`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeout_seconds: Option<NonZeroU64>,
 }
+
+/// The time limit of plugins loaded from a folder, unless their settings say
+/// otherwise.
+pub const DEFAULT_TIMEOUT_SECONDS: NonZeroU64 = NonZeroU64::new(120).unwrap();
 
 impl PluginSettings {
     pub fn new(allowed_actions: AllowedActions) -> Self {
-        Self { allowed_actions }
+        Self {
+            allowed_actions,
+            ..Self::default()
+        }
     }
+}
+
+/// What a plugin's `metadata.json` says about it. Nothing depends on these.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PluginMetadata {
+    #[serde(default)]
+    pub version: Option<String>,
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub author: Option<String>,
+    /// Unix time in milliseconds.
+    #[serde(default)]
+    pub created_at: Option<i64>,
+}
+
+/// A plugin that has been loaded from a folder.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PluginInfo {
+    pub name: String,
+    pub metadata: PluginMetadata,
+    /// Actions that the plugin asks for in its `plugin.json` and that its
+    /// `allowed_actions` do not include. Running them will fail.
+    pub not_granted: Vec<AllowedAction>,
 }
 
 /// Runs actions on behalf of one plugin. [`PluginManager`] implementations
@@ -184,6 +234,7 @@ pub trait ActionRunner: Send + Sync {
 
 /// What an action knows about the call it is serving, and its way to run other
 /// actions.
+#[derive(Clone)]
 pub struct ExecContext {
     caller: String,
     visible: Option<AllowedActions>,
@@ -241,6 +292,16 @@ pub trait PluginManager: Send + Sync {
     /// Load a plugin and register its actions, or fail and register nothing.
     /// Fails with `AlreadyExists` if a plugin of that name is loaded.
     async fn load(&self, plugin: Arc<dyn Plugin>, settings: PluginSettings) -> Result<()>;
+    /// Load a WASM plugin from a folder holding `plugin.json`, `metadata.json`,
+    /// `actions.json` and the binaries that its actions name. `folder` is relative
+    /// to the plugins folder, or absolute.
+    async fn load_folder(&self, folder: &Path, settings: PluginSettings) -> Result<PluginInfo>;
+    /// Copy a plugin into the plugins folder from a zip file or another folder,
+    /// list it in `plugins.json` so that it loads on every start, and load it.
+    /// If anything fails, nothing is left behind.
+    ///
+    /// Fails with `AlreadyExists` if a plugin of that name is installed or loaded.
+    async fn install(&self, source: &Path, settings: PluginSettings) -> Result<PluginInfo>;
     /// The names of the loaded plugins, sorted.
     async fn list(&self) -> Result<Vec<String>>;
     /// Run any action. A plugin's name is its namespace, so an action run this
@@ -251,7 +312,8 @@ pub trait PluginManager: Send + Sync {
     ///
     /// Fails with `NotFound` if there is no such plugin or action, with
     /// `Validation` if the input does not satisfy the action's schema, and with
-    /// `Plugin` if the result does not. Errors of the action itself are returned
+    /// `Plugin` if the result does not or the plugin takes too long. An ephemeral
+    /// plugin that is already running an action fails with `Busy`. Errors of the action itself are returned
     /// as they are.
     async fn exec(&self, plugin: &str, action: &str, input: Value) -> Result<Value>;
 }
@@ -309,6 +371,20 @@ mod tests {
         assert!(
             serde_json::from_value::<PluginSettings>(json!({"allowed_actions": ["docs"]})).is_err()
         );
+    }
+
+    #[test]
+    fn a_whole_plugin_is_covered_only_by_the_same_entry() {
+        let allowed = AllowedActions::parse(["docs/get", "gmail/*"]).unwrap();
+        for (entry, covered) in [
+            ("docs/get", true),
+            ("docs/set", false),
+            ("docs/*", false),
+            ("gmail/send", true),
+            ("gmail/*", true),
+        ] {
+            assert_eq!(allowed.covers(&entry.parse().unwrap()), covered, "{entry}");
+        }
     }
 
     #[test]
