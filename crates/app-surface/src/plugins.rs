@@ -314,7 +314,7 @@ pub trait PluginManager: Send + Sync {
     /// Fails with `NotFound` if there is no such plugin or action, with
     /// `Validation` if the input does not satisfy the action's schema, and with
     /// `Plugin` if the result does not or the plugin takes too long. An ephemeral
-    /// plugin that is already running an action fails with `Busy`. Errors of the action itself are returned
+    /// action fails with `Busy` while its plugin is running another. Errors of the action itself are returned
     /// as they are.
     async fn exec(&self, plugin: &str, action: &str, input: Value) -> Result<Value>;
 }

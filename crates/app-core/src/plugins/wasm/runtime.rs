@@ -88,14 +88,15 @@ pub struct WasmPlugin {
     actions: HashMap<String, Target>,
     /// By path.
     binaries: HashMap<PathBuf, bindings::PluginPre<State>>,
-    /// For an ephemeral plugin, the instances of its binaries that have been
-    /// used. Locked while one of its actions runs.
-    kept: Option<Mutex<HashMap<PathBuf, Instance>>>,
+    /// The instances that ephemeral actions share, one for each binary they have
+    /// used, by path. Locked while an ephemeral action runs.
+    kept: Mutex<HashMap<PathBuf, Instance>>,
 }
 
 struct Target {
     wasm: PathBuf,
     target: String,
+    ephemeral: bool,
 }
 
 struct Instance {
@@ -116,6 +117,7 @@ impl WasmPlugin {
             let target = Target {
                 wasm: action.wasm.clone(),
                 target: action.target.clone(),
+                ephemeral: action.ephemeral,
             };
             (action.action.name.clone(), target)
         };
@@ -129,7 +131,7 @@ impl WasmPlugin {
             log: Arc::new(PluginLog::new(logs.into(), &folder.name)),
             actions: folder.actions.iter().map(target).collect(),
             binaries,
-            kept: folder.ephemeral.then(Mutex::default),
+            kept: Mutex::default(),
         })
     }
 
@@ -143,7 +145,7 @@ impl WasmPlugin {
         Ok(Instance { store, plugin })
     }
 
-    /// Run `target`, on the kept instance if there is one. It is kept again only
+    /// Run `target`, on the kept instance if it is ephemeral. It is kept again only
     /// if this finishes: after a crash its memory cannot be trusted, and if this
     /// is stopped halfway it cannot be used.
     async fn call(
@@ -197,15 +199,15 @@ impl Plugin for WasmPlugin {
             .actions
             .get(action)
             .ok_or_else(|| Error::NotFound(format!("action `{name}`")))?;
-        let mut kept: Option<MutexGuard<_>> = match &self.kept {
-            Some(kept) => Some(kept.try_lock().map_err(|_| {
+        let mut kept: Option<MutexGuard<_>> = None;
+        if target.ephemeral {
+            kept = Some(self.kept.try_lock().map_err(|_| {
                 Error::Busy(format!(
-                    "plugin `{}` is already running an action",
+                    "plugin `{}` is already running an ephemeral action",
                     self.config.name
                 ))
-            })?),
-            None => None,
-        };
+            })?);
+        }
 
         let mut unfinished = LogIfStopped {
             log: &self.log,

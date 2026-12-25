@@ -26,9 +26,6 @@ struct PluginFile {
     /// Defaults for the config of each action.
     #[serde(default)]
     config: Map<String, Value>,
-    /// Whether to keep the plugin's memory from one call to the next.
-    #[serde(default)]
-    ephemeral: bool,
 }
 
 /// An entry of `actions.json`.
@@ -38,6 +35,10 @@ struct FileAction {
     wasm: PathBuf,
     /// What to call the action when running it.
     target: String,
+    /// Whether it uses the memory that the plugin's ephemeral actions share, which
+    /// is kept from one call to the next.
+    #[serde(default)]
+    ephemeral: bool,
     #[serde(flatten)]
     action: PluginAction,
 }
@@ -47,7 +48,6 @@ pub struct PluginFolder {
     pub name: String,
     pub metadata: PluginMetadata,
     pub requested_actions: AllowedActions,
-    pub ephemeral: bool,
     pub actions: Vec<FolderAction>,
 }
 
@@ -57,6 +57,7 @@ pub struct FolderAction {
     /// Full path of the binary, the same for all actions that share it.
     pub wasm: PathBuf,
     pub target: String,
+    pub ephemeral: bool,
 }
 
 impl PluginFolder {
@@ -93,6 +94,7 @@ impl PluginFolder {
                     action,
                     wasm,
                     target: file.target,
+                    ephemeral: file.ephemeral,
                 })
             })
             .collect::<Result<_>>()?;
@@ -100,7 +102,6 @@ impl PluginFolder {
             name: plugin.name,
             metadata,
             requested_actions: plugin.requested_actions,
-            ephemeral: plugin.ephemeral,
             actions,
         })
     }

@@ -60,20 +60,19 @@ fn write_hello(folder: &Path) {
 }
 
 /// Write the folder of a plugin made of `probe-plugin`, with an action for each of
-/// these targets.
-fn write_probe(folder: &Path, name: &str, ephemeral: bool, targets: &[&str]) {
+/// these targets. One named `kept_<target>` is ephemeral.
+fn write_probe(folder: &Path, name: &str, actions: &[&str]) {
     fs::create_dir_all(folder).unwrap();
-    let action = |target: &&str| {
+    let action = |name: &&str| {
+        let target = name.strip_prefix("kept_");
         json!({
-            "name": target, "wasm": "code.wasm", "target": target, "description": "Try it",
+            "name": name, "wasm": "code.wasm", "target": target.unwrap_or(name),
+            "ephemeral": target.is_some(), "description": "Try it",
             "input_schema": {"type": "object"}, "output_schema": {}
         })
     };
-    let actions: Vec<_> = targets.iter().map(action).collect();
-    write_json(
-        &folder.join("plugin.json"),
-        json!({"name": name, "ephemeral": ephemeral}),
-    );
+    let actions: Vec<_> = actions.iter().map(action).collect();
+    write_json(&folder.join("plugin.json"), json!({"name": name}));
     write_json(&folder.join("metadata.json"), json!({}));
     write_json(&folder.join("actions.json"), json!(actions));
     fs::copy(probe_wasm(), folder.join("code.wasm")).unwrap();
@@ -143,13 +142,8 @@ impl App {
     }
 
     /// Load `probe-plugin` with these targets, as the plugin `name`.
-    async fn probe(&self, name: &str, ephemeral: bool, targets: &[&str], with: Value) {
-        write_probe(
-            &self.path(&format!("plugins/{name}")),
-            name,
-            ephemeral,
-            targets,
-        );
+    async fn probe(&self, name: &str, actions: &[&str], with: Value) {
+        write_probe(&self.path(&format!("plugins/{name}")), name, actions);
         self.plugins
             .load_folder(Path::new(name), settings(with))
             .await
@@ -250,7 +244,7 @@ async fn a_plugin_gets_only_the_actions_it_is_granted() {
 async fn config_comes_from_the_plugin_the_action_and_the_settings() {
     let app = App::new().await;
     let folder = app.path("plugins/probe");
-    write_probe(&folder, "probe", false, &["config"]);
+    write_probe(&folder, "probe", &["config"]);
     write_json(
         &folder.join("plugin.json"),
         json!({"name": "probe", "config": {"a": "plugin", "b": "plugin", "c": "plugin"}}),
@@ -273,13 +267,8 @@ async fn config_comes_from_the_plugin_the_action_and_the_settings() {
 #[tokio::test]
 async fn plugins_have_no_files_network_or_environment() {
     let app = App::new().await;
-    app.probe(
-        "probe",
-        false,
-        &["file", "network", "environment"],
-        json!({}),
-    )
-    .await;
+    app.probe("probe", &["file", "network", "environment"], json!({}))
+        .await;
     assert_eq!(app.exec("probe/file", json!({})).await.unwrap(), false);
     let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let address = json!({"address": server.local_addr().unwrap().to_string()});
@@ -298,7 +287,7 @@ async fn misbehaving_plugins_fail_alone_and_are_logged() {
         "print",
         "count",
     ];
-    app.probe("probe", false, &targets, json!({})).await;
+    app.probe("probe", &targets, json!({})).await;
     assert_plugin_error(app.exec("probe/panic", json!({})).await, "crashed");
     assert_plugin_error(app.exec("probe/fill_memory", json!({})).await, "crashed");
     assert_plugin_error(app.exec("probe/not_json", json!({})).await, "bad result");
@@ -319,13 +308,8 @@ async fn misbehaving_plugins_fail_alone_and_are_logged() {
 async fn an_endless_action_is_stopped_and_does_not_hold_up_others() {
     // On one thread, so this fails unless the action gives way.
     let app = App::new().await;
-    app.probe(
-        "probe",
-        false,
-        &["spin", "count"],
-        json!({"timeout_seconds": 1}),
-    )
-    .await;
+    app.probe("probe", &["spin", "count"], json!({"timeout_seconds": 1}))
+        .await;
     let started = Instant::now();
     let others = async {
         tokio::time::sleep(Duration::from_millis(100)).await;
@@ -339,65 +323,91 @@ async fn an_endless_action_is_stopped_and_does_not_hold_up_others() {
 }
 
 #[tokio::test]
-async fn only_ephemeral_plugins_keep_their_memory() {
+async fn ephemeral_actions_share_memory_and_others_get_their_own() {
     let app = App::new().await;
-    app.probe("fresh", false, &["count"], json!({})).await;
-    app.probe(
-        "kept",
-        true,
-        &["count", "panic", "spin"],
-        json!({"timeout_seconds": 1}),
-    )
-    .await;
-    for expected in 1..=3 {
-        assert_eq!(app.exec("fresh/count", json!({})).await.unwrap(), 1);
-        assert_eq!(app.exec("kept/count", json!({})).await.unwrap(), expected);
+    let folder = app.path("plugins/probe");
+    let names = [
+        "count",
+        "kept_count",
+        "kept_again",
+        "kept_elsewhere",
+        "kept_panic",
+        "kept_spin",
+    ];
+    write_probe(&folder, "probe", &names);
+    let mut actions: Value =
+        serde_json::from_slice(&fs::read(folder.join("actions.json")).unwrap()).unwrap();
+    actions[2]["target"] = json!("count");
+    actions[3]["target"] = json!("count");
+    actions[3]["wasm"] = json!("copy.wasm");
+    write_json(&folder.join("actions.json"), actions);
+    fs::copy(probe_wasm(), folder.join("copy.wasm")).unwrap();
+    let with = settings(json!({"timeout_seconds": 1}));
+    app.plugins
+        .load_folder(Path::new("probe"), with)
+        .await
+        .unwrap();
+
+    for (action, expected) in [
+        ("count", 1),
+        ("kept_count", 1),
+        ("kept_again", 2),
+        ("count", 1),
+        ("kept_count", 3),
+        // From another binary, which has memory of its own.
+        ("kept_elsewhere", 1),
+        ("kept_elsewhere", 2),
+        ("kept_again", 4),
+    ] {
+        let count = app.exec(&format!("probe/{action}"), json!({})).await;
+        assert_eq!(count.unwrap(), expected, "{action}");
     }
-    // Its memory is lost when it crashes or is stopped, and it can be used again.
-    app.exec("kept/panic", json!({})).await.unwrap_err();
-    assert_eq!(app.exec("kept/count", json!({})).await.unwrap(), 1);
-    app.exec("kept/spin", json!({})).await.unwrap_err();
-    assert_eq!(app.exec("kept/count", json!({})).await.unwrap(), 1);
+    // The memory is lost when an action crashes or is stopped, and starts afresh.
+    for failing in ["probe/kept_panic", "probe/kept_spin"] {
+        app.exec(failing, json!({})).await.unwrap_err();
+        assert_eq!(app.exec("probe/kept_count", json!({})).await.unwrap(), 1);
+    }
 }
 
 #[tokio::test]
-async fn an_ephemeral_plugin_takes_one_call_at_a_time() {
+async fn a_plugin_runs_one_ephemeral_action_at_a_time() {
     let app = App::new().await;
-    let allowed = json!({"allowed_actions": ["kept/*", "other/*"], "timeout_seconds": 1});
-    app.probe("kept", true, &["count", "run", "spin"], allowed.clone())
+    let allowed = json!({"allowed_actions": ["probe/*", "other/*"], "timeout_seconds": 1});
+    let names = ["count", "kept_count", "kept_run", "kept_spin"];
+    app.probe("probe", &names, allowed.clone()).await;
+    app.probe("other", &["run", "kept_count"], allowed).await;
+
+    // One cannot run another of its plugin, directly or through another plugin.
+    let direct = app
+        .exec("probe/kept_run", run("probe/kept_count", json!({})))
         .await;
-    app.probe("other", false, &["run", "count"], allowed).await;
-
-    // It cannot call itself, directly or through another plugin.
-    let itself = app.exec("kept/run", run("kept/count", json!({}))).await;
-    assert!(matches!(itself, Err(Error::Busy(_))), "{itself:?}");
-    let around = run("other/run", run("kept/count", json!({})));
-    let around = app.exec("kept/run", around).await;
+    assert!(matches!(direct, Err(Error::Busy(_))), "{direct:?}");
+    let around = run("other/run", run("probe/kept_count", json!({})));
+    let around = app.exec("probe/kept_run", around).await;
     assert!(matches!(around, Err(Error::Busy(_))), "{around:?}");
-    // Others it can.
-    let other = app.exec("kept/run", run("other/count", json!({}))).await;
-    assert_eq!(other.unwrap(), 1);
+    // It can run the plugin's other actions, and ephemeral ones of other plugins.
+    for free in ["probe/count", "other/kept_count"] {
+        let count = app.exec("probe/kept_run", run(free, json!({}))).await;
+        assert_eq!(count.unwrap(), 1, "{free}");
+    }
 
-    // Nor can anyone else while it runs.
+    // The same goes for anyone else while one runs.
     let meanwhile = async {
         tokio::time::sleep(Duration::from_millis(100)).await;
-        app.exec("kept/count", json!({})).await
+        let kept = app.exec("probe/kept_count", json!({})).await;
+        assert!(matches!(kept, Err(Error::Busy(_))), "{kept:?}");
+        assert_eq!(app.exec("probe/count", json!({})).await.unwrap(), 1);
     };
-    let (_, meanwhile) = tokio::join!(app.exec("kept/spin", json!({})), meanwhile);
-    assert!(matches!(meanwhile, Err(Error::Busy(_))), "{meanwhile:?}");
-    app.exec("kept/count", json!({})).await.unwrap();
+    let (stopped, ()) = tokio::join!(app.exec("probe/kept_spin", json!({})), meanwhile);
+    assert_plugin_error(stopped, "1 seconds");
+    app.exec("probe/kept_count", json!({})).await.unwrap();
 }
 
 #[tokio::test]
 async fn wasm_actions_that_loop_are_stopped() {
     let app = App::new().await;
-    app.probe(
-        "probe",
-        false,
-        &["run"],
-        json!({"allowed_actions": ["probe/*"]}),
-    )
-    .await;
+    app.probe("probe", &["run"], json!({"allowed_actions": ["probe/*"]}))
+        .await;
     let endless = (0..40).fold(json!({}), |input, _| run("probe/run", input));
     assert_plugin_error(app.exec("probe/run", endless).await, "actions deep");
 }
@@ -405,8 +415,8 @@ async fn wasm_actions_that_loop_are_stopped() {
 #[tokio::test]
 async fn a_dropped_manager_is_freed() {
     let app = App::new().await;
-    app.probe("kept", true, &["count"], json!({})).await;
-    app.exec("kept/count", json!({})).await.unwrap();
+    app.probe("probe", &["kept_count"], json!({})).await;
+    app.exec("probe/kept_count", json!({})).await.unwrap();
     // The managers are held by the app and by the loaded `actions` plugin.
     let App {
         actions, plugins, ..
@@ -446,20 +456,20 @@ async fn broken_folders_are_refused() {
         ("actions.json", action("plugin.json"), "not a plugin"),
         ("actions.json", json!([{"name": "a"}]), "actions.json"),
     ] {
-        write_probe(&folder, "probe", false, &["count"]);
+        write_probe(&folder, "probe", &["count"]);
         write_json(&folder.join(file), contents);
         let error = load().await.unwrap_err().to_string();
         assert!(error.contains(problem), "{problem:?} not in {error:?}");
     }
     for file in ["plugin.json", "metadata.json", "actions.json", "code.wasm"] {
-        write_probe(&folder, "probe", false, &["count"]);
+        write_probe(&folder, "probe", &["count"]);
         fs::remove_file(folder.join(file)).unwrap();
         let error = load().await.unwrap_err().to_string();
         assert!(error.contains(file), "{error}");
     }
     assert_eq!(app.plugins.list().await.unwrap(), ["actions", "docs"]);
 
-    write_probe(&folder, "probe", false, &["count"]);
+    write_probe(&folder, "probe", &["count"]);
     load().await.unwrap();
 }
 
@@ -468,7 +478,7 @@ async fn broken_folders_are_refused() {
 async fn links_that_leave_the_folder_are_refused() {
     let app = App::new().await;
     let folder = app.path("plugins/probe");
-    write_probe(&folder, "probe", false, &["count"]);
+    write_probe(&folder, "probe", &["count"]);
     fs::remove_file(folder.join("code.wasm")).unwrap();
     std::os::unix::fs::symlink(probe_wasm(), folder.join("code.wasm")).unwrap();
     let loaded = app
@@ -542,15 +552,15 @@ async fn a_failed_install_leaves_nothing_behind() {
         async move { plugins.install(&from, PluginSettings::default()).await }
     };
 
-    write_probe(&source, "probe", false, &["count"]);
+    write_probe(&source, "probe", &["count"]);
     fs::remove_file(source.join("code.wasm")).unwrap();
     install(source.clone()).await.unwrap_err();
 
     // Fails last, when the action is registered.
-    write_probe(&source, "probe", false, &["count", "count"]);
+    write_probe(&source, "probe", &["count", "count"]);
     install(source.clone()).await.unwrap_err();
 
-    write_probe(&source, "docs", false, &["count"]);
+    write_probe(&source, "docs", &["count"]);
     let taken = install(source.clone()).await;
     assert!(matches!(taken, Err(Error::AlreadyExists(_))), "{taken:?}");
 
@@ -558,7 +568,7 @@ async fn a_failed_install_leaves_nothing_behind() {
     install(app.path("not.zip")).await.unwrap_err();
     install(app.path("missing.zip")).await.unwrap_err();
     // It contains the plugins folder.
-    write_probe(app.dir.path(), "probe", false, &["count"]);
+    write_probe(app.dir.path(), "probe", &["count"]);
     let inside = install(app.dir.path().to_owned()).await;
     assert!(inside
         .unwrap_err()
@@ -568,7 +578,7 @@ async fn a_failed_install_leaves_nothing_behind() {
 
     // An unreadable list is not overwritten.
     fs::write(app.path("plugins/plugins.json"), "not json").unwrap();
-    write_probe(&source, "probe", false, &["count"]);
+    write_probe(&source, "probe", &["count"]);
     install(source.clone()).await.unwrap_err();
     assert_eq!(app.installed(), ["plugins.json"]);
     let list = fs::read_to_string(app.path("plugins/plugins.json")).unwrap();

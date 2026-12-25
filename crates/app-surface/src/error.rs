@@ -67,7 +67,7 @@ pub enum Error {
     #[error("plugin error: {0}")]
     Plugin(String),
 
-    /// An ephemeral plugin is running an action, and takes one at a time.
+    /// A plugin is running an ephemeral action, and runs one of those at a time.
     #[error("busy: {0}")]
     Busy(String),
 

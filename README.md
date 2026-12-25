@@ -247,9 +247,9 @@ A plugin is a folder of these files. See `plugins/hello` for an example.
 
 | | |
 |---|---|
-| `plugin.json` | `name`, and optionally `requested_actions`, `config` for all actions, and `ephemeral` |
+| `plugin.json` | `name`, and optionally `requested_actions` and `config` for all actions |
 | `metadata.json` | `version`, `description`, `author`, `created_at`, all optional |
-| `actions.json` | a list of actions: `name`, `wasm` (the binary), `target` (what the binary calls the action), `description`, `phrases`, `input_schema`, `output_schema`, `created_at`, `config` |
+| `actions.json` | a list of actions: `name`, `wasm` (the binary), `target` (what the binary calls the action), `description`, `phrases`, `input_schema`, `output_schema`, `created_at`, `config`, `ephemeral` |
 | `*.wasm` | WASM components that implement the world in `wit/plugin.wit` |
 
 A binary exports `exec(target, input)`. The app gives it `exec` to run other
@@ -261,10 +261,13 @@ actions, `get-config`, and `log`. JSON crosses as text.
 - **Limits.** A plugin has no files, network or environment variables, and at most
   256 MB of memory. If it crashes or takes too long, that call fails.
 - **Memory.** Each call gets a fresh instance, so calls can run at the same time and
-  nothing is remembered; keep state in documents. With `"ephemeral": true` the
-  plugin keeps one instance per binary, with its memory, until the app closes or a
-  call crashes or takes too long. It then runs one action at a time, and a call
-  made meanwhile fails with `busy`, including one it makes to itself.
+  nothing is remembered; keep state in documents. Actions with `"ephemeral": true`
+  instead share an instance, with its memory, with the other ephemeral actions of
+  their plugin. It lasts until the app closes, or one of them crashes or takes too
+  long. A plugin runs one ephemeral action at a time: another started meanwhile
+  fails with `busy`, even if the first one started it. Its other actions are not
+  affected. Memory cannot be shared between binaries, so ephemeral actions with
+  different `wasm` files each have their own.
 - **Logs.** `log` messages, whatever the plugin prints, and crashes go to its log
   file. At 5 MB it becomes `<plugin>.old.log`.
 
