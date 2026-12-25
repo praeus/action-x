@@ -22,6 +22,7 @@ fn send_mail() -> ActionSpec {
     .phrase("send an email")
     .phrase("email someone")
     .output(json!({"type": "string"}))
+    .created_at(1_766_620_800_000)
 }
 
 /// Actions in `gmail`, `reddit` and `system`.
@@ -301,6 +302,41 @@ async fn list_sorts_and_paginates() {
 }
 
 #[tokio::test]
+async fn list_and_search_sort_by_creation_time() {
+    let def = |name, created_at: Option<i64>| {
+        let mut spec = ActionSpec::new("Play a song", no_input());
+        spec.created_at = created_at;
+        ActionDef::new("music", name, spec)
+    };
+    let actions = LocalActionManager::open(vec![
+        def("a", None),
+        def("b", Some(2_000)),
+        def("c", Some(1_000)),
+        def("d", Some(2_000)),
+    ])
+    .await
+    .unwrap();
+    let b = actions.get("music", "b").await.unwrap().unwrap();
+    assert_eq!(b.spec.created_at, Some(2_000));
+
+    // Ties go by name, and undated actions come last either way.
+    for (direction, expected) in [
+        (
+            SortDirection::Asc,
+            ["music/c", "music/b", "music/d", "music/a"],
+        ),
+        (
+            SortDirection::Desc,
+            ["music/b", "music/d", "music/c", "music/a"],
+        ),
+    ] {
+        let query = ActionQuery::new().sort(ActionSortKey::CreatedAt, direction);
+        assert_eq!(listed(&actions, &query).await, expected);
+        assert_eq!(found(&actions, "song", &query).await, expected);
+    }
+}
+
+#[tokio::test]
 async fn a_spoken_sentence_finds_its_action() {
     let actions = registry().await;
     let said = "Please send an email to Bob, about lunch!";
@@ -372,7 +408,7 @@ fn definitions_and_queries_have_plain_json() {
     let query: ActionQuery = serde_json::from_value(json!({
         "namespace": "gmail",
         "match": "any",
-        "sort": [{"key": "name", "direction": "desc"}]
+        "sort": [{"key": "created_at", "direction": "desc"}]
     }))
     .unwrap();
     assert_eq!(
@@ -380,7 +416,7 @@ fn definitions_and_queries_have_plain_json() {
         ActionQuery::new()
             .namespace("gmail")
             .match_words(MatchWords::Any)
-            .sort(ActionSortKey::Name, SortDirection::Desc)
+            .sort(ActionSortKey::CreatedAt, SortDirection::Desc)
     );
     assert_eq!(
         serde_json::from_value::<ActionQuery>(json!({})).unwrap(),

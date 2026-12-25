@@ -103,6 +103,9 @@ known about them; PluginManager runs them. An action has:
 - a **description** and sample **phrases** that ask for it
 - an **input schema**, a JSON Schema of type `object`, and an optional **output
   schema**
+- an optional **created date** (`created_at`, Unix milliseconds), given by
+  whoever supplies the action; it can be sorted by, and actions without one come
+  last
 - a **config**, a JSON object internal to the action, which only `get_config`
   returns
 

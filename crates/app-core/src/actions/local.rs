@@ -23,6 +23,7 @@ CREATE TABLE action (
     input_schema  TEXT NOT NULL,
     output_schema TEXT,
     config        TEXT NOT NULL,
+    created_at    INTEGER,
     UNIQUE (namespace, name)
 );
 
@@ -41,7 +42,8 @@ END;
 "#;
 
 const ACTION_COLUMNS: &str =
-    "a.namespace, a.name, a.description, a.phrases, a.input_schema, a.output_schema";
+    "a.namespace, a.name, a.description, a.phrases, a.input_schema, a.output_schema,
+     a.created_at";
 
 /// Relevance, weighting matches in the name, description and phrases.
 const RANK: &str = "bm25(action_fts, 2.0, 1.0, 4.0)";
@@ -182,7 +184,7 @@ impl ActionManager for LocalActionManager {
         while let Some(row) = rows.next().await? {
             items.push(ActionHit {
                 action: action_from_row(&row)?,
-                rank: row.get::<f64>(6)?,
+                rank: row.get::<f64>(7)?,
             });
         }
         Ok(Page {
@@ -247,8 +249,9 @@ async fn insert(conn: &Connection, def: &ActionDef) -> Result<()> {
     let result = conn
         .execute(
             "INSERT INTO action
-                 (namespace, name, description, phrases, input_schema, output_schema, config)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                 (namespace, name, description, phrases, input_schema, output_schema, config,
+                  created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
             params![
                 action.namespace.as_str(),
                 action.name.as_str(),
@@ -256,7 +259,8 @@ async fn insert(conn: &Connection, def: &ActionDef) -> Result<()> {
                 serde_json::to_string(&spec.phrases)?,
                 spec.input_schema.to_string(),
                 spec.output_schema.as_ref().map(Value::to_string),
-                def.config.to_string()
+                def.config.to_string(),
+                spec.created_at
             ],
         )
         .await;
@@ -304,6 +308,10 @@ fn order_by(query: &ActionQuery, search: bool) -> Result<String> {
         let column = match sort.key {
             ActionSortKey::Namespace => "a.namespace",
             ActionSortKey::Name => "a.name",
+            ActionSortKey::CreatedAt => {
+                terms.push("a.created_at IS NULL".to_owned());
+                "a.created_at"
+            }
             ActionSortKey::Rank if search => "relevance",
             ActionSortKey::Rank => {
                 return Err(Error::InvalidArgument(
@@ -336,6 +344,7 @@ fn action_from_row(row: &Row) -> Result<Action> {
                 .get::<Option<String>>(5)?
                 .map(|s| serde_json::from_str(&s))
                 .transpose()?,
+            created_at: row.get(6)?,
         },
     })
 }
