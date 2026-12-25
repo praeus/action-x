@@ -1,0 +1,19 @@
+[package]
+name = "acx-env"
+description = "The action-x plugin `env`: variables that each plugin keeps for itself"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+acx-surface = { workspace = true, features = ["schemars"] }
+async-trait.workspace = true
+schemars.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+acx-testing.workspace = true
+acx-core.workspace = true
+tempfile = "3"

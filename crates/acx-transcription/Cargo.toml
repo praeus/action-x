@@ -1,0 +1,19 @@
+[package]
+name = "acx-transcription"
+description = "The action-x plugin `transcription`: speech to text"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+acx-surface = { workspace = true, features = ["schemars"] }
+async-trait.workspace = true
+schemars.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+base64.workspace = true
+
+[dev-dependencies]
+acx-testing.workspace = true
+acx-core.workspace = true
+tokio.workspace = true

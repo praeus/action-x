@@ -1,12 +1,13 @@
-//! Tauri commands: a thin layer over the [`app_core::Manager`] traits.
+//! Tauri commands: a thin layer over the [`acx_core::Manager`] traits.
 //!
 //! Arguments arrive camelCased from JavaScript (`invoke("doc_get_field",
 //! { namespace, name, path })`); errors are `{ kind, message, details }` objects.
 
 use std::path::PathBuf;
 
-use app_core::{
-    Action, ActionHit, ActionQuery, AllowedActions, AudioClip, Document, GenerateOptions, ListQuery, ModelStatus, Page, PluginInfo,
+use acx_env::Variables;
+use acx_core::{
+    Action, ActionHit, ActionQuery, AllowedActions, AllowedHosts, AudioClip, Document, GenerateOptions, ListQuery, ModelStatus, Page, PluginInfo,
     PluginSettings, Scope, SearchHit, Transcript,
 };
 use futures::StreamExt;
@@ -15,9 +16,9 @@ use serde_json::{json, Value};
 use tauri::ipc::Channel;
 use tauri::State;
 
-use crate::AppState;
+use crate::{AppState, Env, Secrets};
 
-type Result<T> = std::result::Result<T, app_core::Error>;
+type Result<T> = std::result::Result<T, acx_core::Error>;
 
 // ----- schemas -----------------------------------------------------------
 
@@ -291,15 +292,83 @@ pub async fn plugin_exec(
 }
 
 /// Install a plugin from a zip file or a folder, and load it. It may run only the
-/// `allowed_actions` it is given; the result tells which it asked for in vain.
+/// `allowed_actions` it is given; the result tells which it asked for in vain. With
+/// the actions of `http`, it reaches only the `allowed_hosts`.
 #[tauri::command]
 pub async fn plugin_install(
     state: State<'_, AppState>,
     path: PathBuf,
     allowed_actions: Option<AllowedActions>,
+    allowed_hosts: Option<AllowedHosts>,
 ) -> Result<PluginInfo> {
-    let settings = PluginSettings::new(allowed_actions.unwrap_or_default());
+    let settings = PluginSettings {
+        allowed_actions: allowed_actions.unwrap_or_default(),
+        allowed_hosts: allowed_hosts.unwrap_or_default(),
+        ..PluginSettings::default()
+    };
     state.0.plugins().install(&path, settings).await
+}
+
+// ----- env ---------------------------------------------------------------
+//
+// `plugin` is the one that owns the variables.
+
+/// All of a plugin's variables, by name.
+#[tauri::command]
+pub async fn env_list(env: State<'_, Env>, plugin: String) -> Result<Variables> {
+    env.0.list(&plugin).await
+}
+
+/// Set a variable until the app closes, or for good with `persist`.
+#[tauri::command]
+pub async fn env_set(
+    env: State<'_, Env>,
+    plugin: String,
+    name: String,
+    value: String,
+    persist: Option<bool>,
+) -> Result<()> {
+    let persist = persist.unwrap_or_default();
+    env.0.set(&plugin, &name, &value, persist).await
+}
+
+/// Remove a variable for good. Returns whether it was set.
+#[tauri::command]
+pub async fn env_delete(env: State<'_, Env>, plugin: String, name: String) -> Result<bool> {
+    env.0.delete(&plugin, &name).await
+}
+
+// ----- secrets -----------------------------------------------------------
+//
+// `plugin` is the one that owns the secret. There is no command to read one.
+
+#[tauri::command]
+pub async fn secret_set(
+    secrets: State<'_, Secrets>,
+    plugin: String,
+    name: String,
+    value: String,
+) -> Result<()> {
+    secrets.0.set(&plugin, &name, &value).await
+}
+
+#[tauri::command]
+pub async fn secret_exists(
+    secrets: State<'_, Secrets>,
+    plugin: String,
+    name: String,
+) -> Result<bool> {
+    Ok(secrets.0.get(&plugin, &name).await?.is_some())
+}
+
+/// Returns whether there was one.
+#[tauri::command]
+pub async fn secret_delete(
+    secrets: State<'_, Secrets>,
+    plugin: String,
+    name: String,
+) -> Result<bool> {
+    secrets.0.delete(&plugin, &name).await
 }
 
 // ----- llm ---------------------------------------------------------------
@@ -326,7 +395,7 @@ pub async fn llm_prompt(
 #[serde(tag = "event", content = "data", rename_all = "snake_case")]
 pub enum StreamEvent {
     Token(String),
-    Error(app_core::Error),
+    Error(acx_core::Error),
     Done,
 }
 

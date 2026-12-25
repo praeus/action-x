@@ -1,0 +1,21 @@
+[package]
+name = "acx-http"
+description = "The action-x plugin `http`: HTTP requests"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+acx-surface = { workspace = true, features = ["schemars"] }
+async-trait.workspace = true
+schemars.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+base64.workspace = true
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
+
+[dev-dependencies]
+acx-testing.workspace = true
+acx-core.workspace = true
+tokio.workspace = true
+wiremock = "0.6"

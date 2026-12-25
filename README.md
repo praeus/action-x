@@ -16,10 +16,10 @@ The project started as a copy of
 ## Layout
 
 ```
-crates/app-surface/   the service surface: Manager, DocManager, ActionManager,
+crates/acx-surface/   the service surface: Manager, DocManager, ActionManager,
                       PluginManager, LLMManager, TranscriptionManager traits, their types and Error
                       (no native deps; share this with UIs, clients, other crates)
-crates/app-core/      local implementations (no Tauri dependency); re-exports the surface
+crates/acx-core/      local implementations (no Tauri dependency); re-exports the surface
   src/manager.rs      LocalManager + ManagerConfig
   src/docs/           LocalDocManager (libSQL), field paths
   src/actions/        LocalActionManager (in-memory libSQL)
@@ -33,6 +33,8 @@ crates/app-core/      local implementations (no Tauri dependency); re-exports th
                       manager tests
 wit/plugin.wit        the interfaces between the app and WASM plugins
 plugins/hello/        a sample WASM plugin
+crates/acx-*/         the others are plugins, a crate each (see "Plugin crates")
+crates/acx-testing/   runs a plugin as the app would, for the tests of those crates
 src-tauri/            the Tauri app: starts LocalManager, exposes it as commands
   gen/android/        generated Android project (`tauri android init`)
 ui/                   placeholder frontend (static HTML)
@@ -40,11 +42,11 @@ ui/                   placeholder frontend (static HTML)
 
 ## Services
 
-The traits live in `app-surface`, which depends only on serde, futures,
+The traits live in `acx-surface`, which depends only on serde, futures,
 async-trait, thiserror and hound, so code outside the core (a UI crate, a
 remote client, another service) can use them without pulling in libSQL,
-llama.cpp or onnxruntime. `app-core` implements them and re-exports the whole
-surface, so `app_core::DocManager` and `app_surface::DocManager` are the same
+llama.cpp or onnxruntime. `acx-core` implements them and re-exports the whole
+surface, so `acx_core::DocManager` and `acx_surface::DocManager` are the same
 trait.
 
 Everything is reached through `Manager`, whose sub-managers are trait objects:
@@ -170,7 +172,7 @@ Two plugins are always loaded, and surface a manager each:
 | `actions` | `get`, `list`, `search` |
 
 To write a plugin, implement `Plugin`: `get_config` returns its name and actions,
-and `exec` runs one by name. With the `schemars` feature of `app-surface`,
+and `exec` runs one by name. With the `schemars` feature of `acx-surface`,
 `input_schema` and `output_schema` generate an action's schemas from Rust types.
 
 ```rust
@@ -208,7 +210,8 @@ To have `plugins.json` decide whether such a plugin loads, pass it to
 
 ### Folders and config files
 
-The app only reads these files, except that `install` adds to `plugins.json`.
+The app writes these files on its first start if they are missing. After that it only
+reads them, except that `install` adds to `plugins.json`.
 Relative paths start from the folder of the file they are in.
 
 `config.json` in the app data folder is optional, as are its keys. These are the
@@ -219,9 +222,10 @@ defaults:
 ```
 
 The data folder holds `app.db` and `logs/plugins/<plugin>.log`. The models folder
-holds the LLM and transcription models. If only `data_dir` is set, it is `models` in
-the data folder. After changing either, move the model files too, or they are
-downloaded again.
+holds the LLM and transcription models. If `models_dir` is left out, it is `models` in
+the data folder; the file that the Tauri app writes sets it, so there the models stay in
+place when only `data_dir` changes. After moving the models folder, move the model files
+too, or they are downloaded again.
 
 `plugins.json` in the plugins folder lists what to load at startup:
 
@@ -229,20 +233,35 @@ downloaded again.
 {
   "plugins": [
     { "path": "hello", "allowed_actions": ["docs/create"], "config": { "greeting": "Hi" } },
-    { "path": "C:/dev/gmail", "allowed_actions": ["docs/*"], "timeout_seconds": 300 },
+    {
+      "path": "C:/dev/gmail",
+      "allowed_actions": ["docs/*", "http/*"],
+      "allowed_hosts": ["gmail.googleapis.com"],
+      "timeout_seconds": 300
+    },
     { "internal": "my_rust_plugin" }
   ]
 }
 ```
 
 - `path` is the folder of a WASM plugin. `internal` is the name of one compiled in
-  and passed to `LocalManager::start_with`. `docs` and `actions` load even when not
+  and passed to `LocalManager::start_with`: see "Plugin crates". `docs` and `actions` load even when not
   listed.
+- `allowed_hosts` are those the plugin can reach with the `http` actions it is allowed,
+  also when redirected. `example.com` is that host alone, `*.example.com` those under it,
+  and `*` all, each on ports 80 and 443. `localhost:8080` allows another port. The default
+  is none. The UI is not limited.
 - `config` is merged into the config of each of the plugin's actions, and wins.
 - `timeout_seconds` limits each call, including the actions it runs. WASM plugins
   have 120 by default, and those in Rust no limit.
 
 An entry that cannot be loaded is logged and skipped.
+
+The Tauri app lists all of its compiled-in plugins in the file it writes, so they are on
+by default. Remove an entry to turn a plugin off. It stays off, because an existing file
+is never changed; for the same reason, plugins that a later version adds must be listed
+by hand, and the log names those that are not. An app built on `LocalManager` alone
+writes no files and loads only what is listed. Call `Folders::init` for the same defaults.
 
 ### WASM plugins
 
@@ -281,13 +300,58 @@ To package the sample, or your own plugin with the same layout, and install it:
 
 ```
 rustup target add wasm32-wasip2
-cargo run -p app-core --no-default-features --features wasm --example package_plugin -- plugins/hello
+cargo run -p acx-core --no-default-features --features wasm --example package_plugin -- plugins/hello
 ```
 
 ```js
 await invoke("plugin_install", { path: "C:/.../plugins/hello/dist/hello.zip", allowedActions: ["docs/create"] });
 await invoke("plugin_exec", { plugin: "hello", action: "greet", input: { name: "Bob" } }); // "Hello, Bob!"
 ```
+
+### Plugin crates
+
+A plugin can live in its own crate, which needs only `acx-surface` (with
+`schemars`). To add one to the app, return it from `internal` in
+`src-tauri/src/plugins.rs`. It loads if `plugins.json` lists
+it, as in `{ "internal": "http" }`. Add it to `STANDARD` there too, for new
+installations to list it. The app has these, all on by default:
+
+| Crate | Plugin | Actions |
+|---|---|---|
+| `acx-http` | `http` | `get`, `head`, `post`, `put`, `patch`, `delete` |
+| `acx-env` | `env` | `get`, `set`, `delete`, `list` |
+| `acx-secrets` | `secrets` | `get`, `set`, `exists`, `delete` |
+| `acx-llm` | `llm` | `prompt`, `status` |
+| `acx-transcription` | `transcription` | `transcribe_wav`, `status` |
+| `acx-browser` | `browser` | `open`, `read`, `click`, `fill`, `close` |
+| `acx-forms` | `forms` | `show` |
+
+- **`http`** returns the status, headers and body of any response, errors such as
+  404 included. It keeps no cookies. Its config sets `timeout_seconds` (30) and
+  `max_response_bytes` (10 MB). A plugin reaches only its
+  `allowed_hosts`; see "Folders and config files".
+- **`env`** holds virtual environment variables for each plugin. `set` keeps a value until
+  the app closes, or with `"persist": true` saves it to `env.json` in the data folder:
+  `{ "<plugin>": { "<name>": "<value>" } }`. An unsaved value overrides a saved one until
+  the app closes. The UI uses the `env_*` commands.
+- **`secrets`** uses the credential store of the OS, through the `keyring` crate:
+  Credential Manager, Keychain, the Secret Service or the Android Keystore. Windows
+  holds at most 2560 bytes per secret. Secrets cannot be listed.
+- **`browser`** and **`forms`** fail with `unavailable` until the UI implements
+  their traits, `BrowserHost` and `FormHost`, and `internal` passes those in.
+
+**Keeping secrets apart.** The `secrets` actions take only a name. The owner is
+always the plugin that runs them, as PluginManager reports it, so a plugin has no way
+to ask for another's. In the credential store each plugin has its own service name,
+`<app identifier>/<plugin>`, with capitals escaped because Windows ignores case.
+Errors never include stored values. The UI can set, check and delete any plugin's
+secrets with the `secret_*` commands, but not read them.
+
+A plugin from a folder cannot take the name of one compiled into the app, even one that
+`plugins.json` does not list. Otherwise it could pose as `secrets` and be handed what
+others store.
+
+See [SECURITY.md](SECURITY.md) for the known gaps.
 
 ### LLMManager
 
@@ -317,7 +381,7 @@ Models are downloaded to the models folder and loaded from it: see
 `schema_put/get/delete/list`, `doc_create/get/set/get_field/set_field/
 remove_field/merge_upsert/exists/delete/verify/list/search`,
 `action_get/list/search`, `plugin_list`, `plugin_exec`, `plugin_install`,
-`llm_status`,
+`env_list/set/delete`, `secret_set/exists/delete`, `llm_status`,
 `llm_prompt`, `llm_prompt_stream` (streams `{event: "token" | "done" |
 "error"}` over a `Channel`), `transcription_status`, `transcribe` (samples +
 sample rate), `transcribe_wav`. The `doc_*`
@@ -354,13 +418,15 @@ npm run tauri android build -- --target aarch64 --apk  # Android
 ## Tests
 
 ```
-cargo test -p app-core                       # fast tests (no model downloads)
-cargo test -p app-core -- --include-ignored  # also the model tests
-cargo test -p app-core --no-default-features # documents, actions and plugins only, no native ML deps
-cargo test -p app-core --no-default-features --features wasm # also WASM plugins
+cargo test -p acx-core                       # fast tests (no model downloads)
+cargo test -p acx-core -- --include-ignored  # also the model tests
+cargo test -p acx-http                       # likewise for the other plugin crates
+cargo test -p acx-secrets -- --ignored       # writes to the real credential store
+cargo test -p acx-core --no-default-features # documents, actions and plugins only, no native ML deps
+cargo test -p acx-core --no-default-features --features wasm # also WASM plugins
 ```
 
 The WASM tests build two plugins, which needs `rustup target add wasm32-wasip2`.
 
 The model tests download ~730 MB into `target/test-models` once (override
-with `APP_CORE_MODEL_DIR`).
+with `ACX_CORE_MODEL_DIR`).
