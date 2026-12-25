@@ -1,0 +1,5 @@
+{
+  "name": "hello",
+  "requested_actions": ["docs/create"],
+  "config": { "greeting": "Hello" }
+}

@@ -1,0 +1,36 @@
+/// How action-x and its WASM plugins talk to each other.
+package action-x:plugin@0.1.0;
+
+interface types {
+  /// JSON text.
+  type json = string;
+  /// `kind` is one of the app's error kinds, such as `not_found`. Kinds that the
+  /// app does not know are reported as `plugin`.
+  record error { kind: string, message: string }
+}
+
+/// What the app gives a plugin.
+interface host {
+  use types.{json, error};
+  enum level { trace, debug, info, warn, error }
+  /// Run another action, if this plugin's `allowed_actions` include it. Returns
+  /// when the action has finished.
+  exec: func(plugin: string, action: string, input: json) -> result<json, error>;
+  /// The config of the action being run, a JSON object.
+  get-config: func() -> json;
+  /// Write to this plugin's log file.
+  log: func(level: level, message: string);
+}
+
+/// What a plugin gives the app.
+interface guest {
+  use types.{json, error};
+  /// Run the action whose `target` this is. `input` satisfies its input schema.
+  /// The result must satisfy its output schema: `null` if it has none.
+  exec: func(target: string, input: json) -> result<json, error>;
+}
+
+world plugin {
+  import host;
+  export guest;
+}

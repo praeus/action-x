@@ -52,6 +52,7 @@ pub fn run() {
             commands::action_search,
             commands::plugin_list,
             commands::plugin_exec,
+            commands::plugin_install,
             commands::llm_status,
             commands::llm_prompt,
             commands::llm_prompt_stream,

@@ -290,7 +290,8 @@ impl ExecContext {
 #[async_trait]
 pub trait PluginManager: Send + Sync {
     /// Load a plugin and register its actions, or fail and register nothing.
-    /// Fails with `AlreadyExists` if a plugin of that name is loaded.
+    /// Fails with `AlreadyExists` if a plugin of that name is loaded, even if it
+    /// is written with other capitals.
     async fn load(&self, plugin: Arc<dyn Plugin>, settings: PluginSettings) -> Result<()>;
     /// Load a WASM plugin from a folder holding `plugin.json`, `metadata.json`,
     /// `actions.json` and the binaries that its actions name. `folder` is relative

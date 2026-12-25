@@ -5,6 +5,8 @@ mod actions;
 mod docs;
 mod local;
 mod startup;
+#[cfg(feature = "wasm")]
+mod wasm;
 
 use std::sync::Arc;
 
@@ -19,10 +21,7 @@ pub use startup::{load_listed, PLUGINS_FILE};
 use crate::{ActionManager, ActionSpec, DocManager, Result};
 
 /// The plugins every app has: [`DocPlugin`] and [`ActionPlugin`].
-pub fn builtin(
-    docs: Arc<dyn DocManager>,
-    actions: Arc<dyn ActionManager>,
-) -> Vec<Arc<dyn Plugin>> {
+pub fn builtin(docs: Arc<dyn DocManager>, actions: Arc<dyn ActionManager>) -> Vec<Arc<dyn Plugin>> {
     vec![
         Arc::new(DocPlugin::new(docs)),
         Arc::new(ActionPlugin::new(actions)),

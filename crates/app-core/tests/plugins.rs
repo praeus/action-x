@@ -163,6 +163,7 @@ async fn a_name_is_taken_once_and_must_be_valid() {
     let app = App::new().await.with("gmail", &[]).await;
     for (name, kind) in [
         ("gmail", "already_exists"),
+        ("Gmail", "already_exists"),
         ("docs", "already_exists"),
         ("global", "invalid_name"),
         ("a b", "invalid_name"),
