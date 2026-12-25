@@ -13,6 +13,7 @@ pub type TokenStream = Pin<Box<dyn Stream<Item = Result<String>> + Send>>;
 
 /// Options for one generation.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[serde(default)]
 pub struct GenerateOptions {
     /// System message placed before the prompt in the chat template.

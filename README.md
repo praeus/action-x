@@ -33,6 +33,8 @@ crates/app-core/      local implementations (no Tauri dependency); re-exports th
                       manager tests
 wit/plugin.wit        the interfaces between the app and WASM plugins
 plugins/hello/        a sample WASM plugin
+crates/acx-*/         more plugins, a crate each (see "Plugin crates")
+crates/acx-testing/   runs a plugin as the app would, for the tests of those crates
 src-tauri/            the Tauri app: starts LocalManager, exposes it as commands
   gen/android/        generated Android project (`tauri android init`)
 ui/                   placeholder frontend (static HTML)
@@ -233,7 +235,7 @@ The data folder holds `app.db`, `models/` and `logs/plugins/<plugin>.log`.
 ```
 
 - `path` is the folder of a WASM plugin. `internal` is the name of one compiled in
-  and passed to `LocalManager::start_with`. `docs` and `actions` load even when not
+  and passed to `LocalManager::start_with`: see "Plugin crates". `docs` and `actions` load even when not
   listed.
 - `config` is merged into the config of each of the plugin's actions, and wins.
 - `timeout_seconds` limits each call, including the actions it runs. WASM plugins
@@ -286,6 +288,48 @@ await invoke("plugin_install", { path: "C:/.../plugins/hello/dist/hello.zip", al
 await invoke("plugin_exec", { plugin: "hello", action: "greet", input: { name: "Bob" } }); // "Hello, Bob!"
 ```
 
+### Plugin crates
+
+A plugin can live in its own crate, which needs only `app-surface` (with
+`schemars`). To add one to the app, return it from `internal` in
+`src-tauri/src/plugins.rs`. It loads if `plugins.json` lists
+it, as in `{ "internal": "http" }`. The app has these:
+
+| Crate | Plugin | Actions |
+|---|---|---|
+| `acx-http` | `http` | `get`, `head`, `post`, `put`, `patch`, `delete` |
+| `acx-env` | `env` | `get`, `set`, `delete`, `list` |
+| `acx-secrets` | `secrets` | `get`, `set`, `exists`, `delete` |
+| `acx-llm` | `llm` | `prompt`, `status` |
+| `acx-transcription` | `transcription` | `transcribe_wav`, `status` |
+| `acx-browser` | `browser` | `open`, `read`, `click`, `fill`, `close` |
+| `acx-forms` | `forms` | `show` |
+
+- **`http`** returns the status, headers and body of any response, errors such as
+  404 included. It keeps no cookies. Its config sets `timeout_seconds` (30) and
+  `max_response_bytes` (10 MB). A plugin allowed to use it can reach any address,
+  the local network included.
+- **`env`** holds text values for each plugin. They are stored as documents in the
+  namespace `env`, one per plugin and named after it, so the UI edits them with the
+  `doc_*` commands. They are not the environment variables of the process.
+- **`secrets`** uses the credential store of the OS, through the `keyring` crate:
+  Credential Manager, Keychain, the Secret Service or the Android Keystore. Windows
+  holds at most 2560 bytes per secret. Secrets cannot be listed.
+- **`browser`** and **`forms`** fail with `unavailable` until the UI implements
+  their traits, `BrowserHost` and `FormHost`, and `internal` passes those in.
+
+**Keeping secrets apart.** The `secrets` actions take only a name. The owner is
+always the plugin that runs them, as PluginManager reports it, so a plugin has no way
+to ask for another's. In the credential store each plugin has its own service name,
+`<app identifier>/<plugin>`, with capitals escaped because Windows ignores case.
+Errors never include stored values. The UI can set, check and delete any plugin's
+secrets with the `secret_*` commands, but not read them.
+
+This has limits. Secrets go by the plugin's name, so a different plugin later installed
+under the same name would get them. Plugins written in Rust are part of the app and
+are trusted. Other programs of the same user may be able to read the credential
+store. A plugin that has read its own secret can pass it on.
+
 ### LLMManager
 
 `prompt(text, options) -> String` and `prompt_stream(text, options) ->
@@ -313,7 +357,7 @@ Models are stored in `models/` in the data folder.
 `schema_put/get/delete/list`, `doc_create/get/set/get_field/set_field/
 remove_field/merge_upsert/exists/delete/verify/list/search`,
 `action_get/list/search`, `plugin_list`, `plugin_exec`, `plugin_install`,
-`llm_status`,
+`secret_set/exists/delete`, `llm_status`,
 `llm_prompt`, `llm_prompt_stream` (streams `{event: "token" | "done" |
 "error"}` over a `Channel`), `transcription_status`, `transcribe` (samples +
 sample rate), `transcribe_wav`. The `doc_*`
@@ -352,6 +396,8 @@ npm run tauri android build -- --target aarch64 --apk  # Android
 ```
 cargo test -p app-core                       # fast tests (no model downloads)
 cargo test -p app-core -- --include-ignored  # also the model tests
+cargo test -p acx-http                       # likewise for the other plugin crates
+cargo test -p acx-secrets -- --ignored       # writes to the real credential store
 cargo test -p app-core --no-default-features # documents, actions and plugins only, no native ML deps
 cargo test -p app-core --no-default-features --features wasm # also WASM plugins
 ```

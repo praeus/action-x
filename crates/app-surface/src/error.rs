@@ -71,6 +71,20 @@ pub enum Error {
     #[error("busy: {0}")]
     Busy(String),
 
+    /// An HTTP request got no response. A response with an error status is not
+    /// an error.
+    #[error("http error: {0}")]
+    Http(String),
+
+    /// The store that holds secrets failed.
+    #[error("secret store error: {0}")]
+    Secrets(String),
+
+    /// Something that this build or platform does not have, such as a window to
+    /// show a form in.
+    #[error("unavailable: {0}")]
+    Unavailable(String),
+
     /// The service's background task is gone (shut down or panicked).
     #[error("service stopped: {0}")]
     ServiceStopped(&'static str),
@@ -108,6 +122,9 @@ impl Error {
             Error::NotAllowed(_) => "not_allowed",
             Error::Plugin(_) => "plugin",
             Error::Busy(_) => "busy",
+            Error::Http(_) => "http",
+            Error::Secrets(_) => "secrets",
+            Error::Unavailable(_) => "unavailable",
             Error::ServiceStopped(_) => "service_stopped",
         }
     }

@@ -18,7 +18,7 @@ pub use docs::DocPlugin;
 pub use local::{LocalPluginManager, PluginFolders};
 pub use startup::{load_listed, PLUGINS_FILE};
 
-use crate::{ActionManager, ActionSpec, DocManager, Result};
+use crate::{ActionManager, DocManager, Result};
 
 /// The plugins every app has: [`DocPlugin`] and [`ActionPlugin`].
 pub fn builtin(docs: Arc<dyn DocManager>, actions: Arc<dyn ActionManager>) -> Vec<Arc<dyn Plugin>> {
@@ -47,11 +47,9 @@ const FIRST_CREATED_AT: i64 = 1_798_156_800_000;
 
 /// An action that takes an `I` and returns nothing.
 fn action<I: JsonSchema>(name: &str, description: &str, phrases: &[&str]) -> PluginAction {
-    let spec = phrases.iter().fold(
-        ActionSpec::new(description, input_schema::<I>()).created_at(FIRST_CREATED_AT),
-        |spec, phrase| spec.phrase(*phrase),
-    );
-    PluginAction::new(name, spec)
+    PluginAction::taking::<I>(name, description)
+        .phrases(phrases)
+        .created_at(FIRST_CREATED_AT)
 }
 
 /// An action that takes an `I` and returns an `O`.
@@ -60,7 +58,5 @@ fn action_returning<I: JsonSchema, O: JsonSchema>(
     description: &str,
     phrases: &[&str],
 ) -> PluginAction {
-    let mut action = action::<I>(name, description, phrases);
-    action.spec.output_schema = Some(output_schema::<O>());
-    action
+    action::<I>(name, description, phrases).returning::<O>()
 }

@@ -355,6 +355,9 @@ fn app_error(error: types::Error) -> Error {
         "validation" => |message| Error::Validation(vec![message]),
         "not_allowed" => Error::NotAllowed,
         "busy" => Error::Busy,
+        "http" => Error::Http,
+        "secrets" => Error::Secrets,
+        "unavailable" => Error::Unavailable,
         _ => Error::Plugin,
     };
     // One that came from the host starts with its kind already.

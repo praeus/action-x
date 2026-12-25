@@ -2,6 +2,7 @@ use serde::{Deserialize, Serialize};
 
 /// Lifecycle of a background-loaded model.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum ModelStatus {
     /// The background task has not started work yet.

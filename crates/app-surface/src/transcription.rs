@@ -85,6 +85,7 @@ impl AudioClip {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 pub struct Transcript {
     pub text: String,
     /// Detected language code (such as `en`), when the model reports one.

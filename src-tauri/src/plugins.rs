@@ -1,0 +1,30 @@
+//! The plugins from the `acx-*` crates.
+
+use std::sync::Arc;
+
+use acx_browser::{BrowserPlugin, UnavailableBrowser};
+use acx_env::EnvPlugin;
+use acx_forms::{FormsPlugin, UnavailableForms};
+use acx_http::HttpPlugin;
+use acx_llm::LlmPlugin;
+use acx_secrets::{SecretStore, SecretsPlugin};
+use acx_transcription::TranscriptionPlugin;
+use app_core::{Manager, Plugin};
+
+/// The plugins compiled into the app. Each loads only if `plugins.json` lists it.
+pub fn internal(manager: &dyn Manager, secrets: Arc<dyn SecretStore>) -> Vec<Arc<dyn Plugin>> {
+    let mut plugins: Vec<Arc<dyn Plugin>> = vec![
+        Arc::new(EnvPlugin::new(manager.docs())),
+        Arc::new(SecretsPlugin::new(secrets)),
+        Arc::new(LlmPlugin::new(manager.llm())),
+        Arc::new(TranscriptionPlugin::new(manager.transcription())),
+        // Stand-ins until the UI has a browser window and can show forms.
+        Arc::new(BrowserPlugin::new(Arc::new(UnavailableBrowser))),
+        Arc::new(FormsPlugin::new(Arc::new(UnavailableForms))),
+    ];
+    match HttpPlugin::new() {
+        Ok(http) => plugins.push(Arc::new(http)),
+        Err(e) => tracing::error!("the http plugin is unavailable: {e}"),
+    }
+    plugins
+}

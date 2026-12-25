@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/app-surface", "crates/app-core", "src-tauri"]
+members = ["crates/*", "src-tauri"]
 # Built for WASM, each on its own.
 exclude = ["plugins", "crates/app-core/tests/probe-plugin"]
 
@@ -10,9 +10,18 @@ edition = "2021"
 license = "Apache-2.0"
 
 [workspace.dependencies]
+acx-browser = { path = "crates/acx-browser" }
+acx-env = { path = "crates/acx-env" }
+acx-forms = { path = "crates/acx-forms" }
+acx-http = { path = "crates/acx-http" }
+acx-llm = { path = "crates/acx-llm" }
+acx-secrets = { path = "crates/acx-secrets" }
+acx-testing = { path = "crates/acx-testing" }
+acx-transcription = { path = "crates/acx-transcription" }
 app-core = { path = "crates/app-core", default-features = false }
 app-surface = { path = "crates/app-surface" }
 async-trait = "0.1"
+base64 = "0.22"
 futures = "0.3"
 schemars = "1.2"
 serde = { version = "1", features = ["derive"] }

@@ -15,7 +15,7 @@ use serde_json::{json, Value};
 use tauri::ipc::Channel;
 use tauri::State;
 
-use crate::AppState;
+use crate::{AppState, Secrets};
 
 type Result<T> = std::result::Result<T, app_core::Error>;
 
@@ -300,6 +300,39 @@ pub async fn plugin_install(
 ) -> Result<PluginInfo> {
     let settings = PluginSettings::new(allowed_actions.unwrap_or_default());
     state.0.plugins().install(&path, settings).await
+}
+
+// ----- secrets -----------------------------------------------------------
+//
+// `plugin` is the one that owns the secret. There is no command to read one.
+
+#[tauri::command]
+pub async fn secret_set(
+    secrets: State<'_, Secrets>,
+    plugin: String,
+    name: String,
+    value: String,
+) -> Result<()> {
+    secrets.0.set(&plugin, &name, &value).await
+}
+
+#[tauri::command]
+pub async fn secret_exists(
+    secrets: State<'_, Secrets>,
+    plugin: String,
+    name: String,
+) -> Result<bool> {
+    Ok(secrets.0.get(&plugin, &name).await?.is_some())
+}
+
+/// Returns whether there was one.
+#[tauri::command]
+pub async fn secret_delete(
+    secrets: State<'_, Secrets>,
+    plugin: String,
+    name: String,
+) -> Result<bool> {
+    secrets.0.delete(&plugin, &name).await
 }
 
 // ----- llm ---------------------------------------------------------------

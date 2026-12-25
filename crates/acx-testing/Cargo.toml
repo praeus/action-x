@@ -1,0 +1,12 @@
+[package]
+name = "acx-testing"
+description = "Helps the acx-* crates test their plugins"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+app-core.workspace = true
+async-trait.workspace = true
+serde_json.workspace = true

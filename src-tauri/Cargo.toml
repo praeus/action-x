@@ -15,6 +15,13 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
+acx-browser.workspace = true
+acx-env.workspace = true
+acx-forms.workspace = true
+acx-http.workspace = true
+acx-llm.workspace = true
+acx-secrets.workspace = true
+acx-transcription.workspace = true
 app-core = { workspace = true, features = ["llm", "transcription", "wasm"] }
 serde.workspace = true
 serde_json.workspace = true

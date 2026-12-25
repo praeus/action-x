@@ -63,6 +63,36 @@ impl PluginAction {
         }
     }
 
+    /// An action whose input is described by `I`, with no result. `I` must be a
+    /// struct: see [`input_schema`].
+    #[cfg(feature = "schemars")]
+    pub fn taking<I: schemars::JsonSchema>(
+        name: impl Into<String>,
+        description: impl Into<String>,
+    ) -> Self {
+        Self::new(name, ActionSpec::new(description, input_schema::<I>()))
+    }
+
+    /// Describe the result by `O`.
+    #[cfg(feature = "schemars")]
+    pub fn returning<O: schemars::JsonSchema>(mut self) -> Self {
+        self.spec.output_schema = Some(output_schema::<O>());
+        self
+    }
+
+    /// Add sample wordings that ask for the action.
+    pub fn phrases(mut self, phrases: &[&str]) -> Self {
+        let phrases = phrases.iter().map(|&phrase| phrase.to_owned());
+        self.spec.phrases.extend(phrases);
+        self
+    }
+
+    /// Set the creation time, in Unix time in milliseconds.
+    pub fn created_at(mut self, created_at: i64) -> Self {
+        self.spec.created_at = Some(created_at);
+        self
+    }
+
     pub fn config(mut self, config: Value) -> Self {
         self.config = config;
         self

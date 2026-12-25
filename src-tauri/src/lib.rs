@@ -2,14 +2,19 @@
 //! commands (see `commands.rs`).
 
 mod commands;
+mod plugins;
 
 use std::sync::Arc;
 
+use acx_secrets::{KeyringStore, SecretStore};
 use app_core::{LocalManager, Manager, ManagerConfig};
 use tauri::Manager as _;
 
 /// Shared with every command.
 pub struct AppState(pub Arc<dyn Manager>);
+
+/// The secrets of every plugin.
+pub struct Secrets(pub Arc<dyn SecretStore>);
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -26,8 +31,14 @@ pub fn run() {
             tracing::info!("app data directory: {}", app_dir.display());
             let config = ManagerConfig::load(app_dir)?;
             // Opens the database; the models download and load in the background.
-            let manager = tauri::async_runtime::block_on(LocalManager::start(config))?;
+            let secrets: Arc<dyn SecretStore> =
+                Arc::new(KeyringStore::new(app.config().identifier.clone()));
+            let start = LocalManager::start_with(config, |manager| {
+                plugins::internal(manager, secrets.clone())
+            });
+            let manager = tauri::async_runtime::block_on(start)?;
             app.manage(AppState(Arc::new(manager)));
+            app.manage(Secrets(secrets));
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -53,6 +64,9 @@ pub fn run() {
             commands::plugin_list,
             commands::plugin_exec,
             commands::plugin_install,
+            commands::secret_set,
+            commands::secret_exists,
+            commands::secret_delete,
             commands::llm_status,
             commands::llm_prompt,
             commands::llm_prompt_stream,
