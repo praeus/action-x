@@ -1,6 +1,7 @@
 //! Local implementations of the services defined in `app-surface`.
 //!
 //! * [`LocalDocManager`]: libSQL/SQLite with FTS5 search.
+//! * [`LocalActionManager`]: in-memory libSQL with FTS5 search.
 //! * `LocalLLMManager` (feature `llm`): llama.cpp.
 //! * `LocalTranscriptionManager` (feature `transcription`): sherpa-onnx +
 //!   SenseVoice.
@@ -10,14 +11,18 @@
 //! this crate need not depend on `app-surface` directly; code that only
 //! consumes the services should depend on `app-surface` alone.
 
+pub mod actions;
+mod db;
 pub mod docs;
 pub mod llm;
 pub mod manager;
 pub mod models;
+mod schema;
 pub mod transcription;
 
 pub use app_surface::*;
 pub use app_surface::{error, status};
+pub use actions::LocalActionManager;
 pub use docs::LocalDocManager;
 pub use manager::{LocalManager, ManagerConfig};
 pub use models::ModelFile;

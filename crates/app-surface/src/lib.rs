@@ -1,10 +1,12 @@
 //! The service surface of action-x.
 //!
-//! Everything is reached through the [`Manager`] trait, which hands out three
+//! Everything is reached through the [`Manager`] trait, which hands out four
 //! sub-managers:
 //!
 //! * [`DocManager`]: JSON documents, segmented by namespace and validated against
 //!   JSON Schemas, with paginated listing and full-text search.
+//! * [`ActionManager`]: the registry of actions, with their parameter schemas,
+//!   metadata and config, segmented by namespace.
 //! * [`LLMManager`]: prompt a language model, whole or streamed.
 //! * [`TranscriptionManager`]: speech to text.
 //!
@@ -13,6 +15,7 @@
 //! local ones (libSQL, llama.cpp, sherpa-onnx), and a client for a remote
 //! service can implement the same traits.
 
+pub mod actions;
 pub mod docs;
 pub mod error;
 pub mod llm;
@@ -21,6 +24,10 @@ pub mod name;
 pub mod status;
 pub mod transcription;
 
+pub use actions::{
+    Action, ActionDef, ActionHit, ActionManager, ActionQuery, ActionSort, ActionSortKey,
+    ActionSpec, MatchWords,
+};
 pub use docs::{
     DocManager, Document, FieldFilter, FilterOp, ListQuery, ListScope, Page, Scope,
     SearchHit, Sort, SortDirection, SortKey,

@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 
 pub use app_surface::Manager;
 
+use crate::actions::{ActionDef, ActionManager, LocalActionManager};
 use crate::docs::{DocManager, LocalDocManager};
 use crate::llm::{LLMManager, UnavailableLLM};
 use crate::transcription::{TranscriptionManager, UnavailableTranscriber};
@@ -49,6 +50,7 @@ impl ManagerConfig {
 /// [`Manager`] with every service running in this process.
 pub struct LocalManager {
     docs: Arc<dyn DocManager>,
+    actions: Arc<dyn ActionManager>,
     llm: Arc<dyn LLMManager>,
     transcription: Arc<dyn TranscriptionManager>,
 }
@@ -57,9 +59,12 @@ impl LocalManager {
     /// Open the database and start the model services. Models download and
     /// load in the background, so this returns as soon as the database is
     /// open; use `wait_ready` or `status` on the sub-managers to follow them.
+    /// `actions` fills the action registry; if any is invalid or listed twice,
+    /// starting fails.
     /// Must be called inside a tokio runtime.
-    pub async fn start(config: ManagerConfig) -> Result<Self> {
+    pub async fn start(config: ManagerConfig, actions: Vec<ActionDef>) -> Result<Self> {
         let docs: Arc<dyn DocManager> = Arc::new(LocalDocManager::open(&config.db_path).await?);
+        let actions: Arc<dyn ActionManager> = Arc::new(LocalActionManager::open(actions).await?);
 
         #[cfg(feature = "llm")]
         let llm: Arc<dyn LLMManager> = match config.llm {
@@ -81,17 +86,19 @@ impl LocalManager {
             "built without the `transcription` feature".into(),
         ));
 
-        Ok(Self::from_parts(docs, llm, transcription))
+        Ok(Self::from_parts(docs, actions, llm, transcription))
     }
 
     /// Assemble a manager from any implementations (local, remote or fakes).
     pub fn from_parts(
         docs: Arc<dyn DocManager>,
+        actions: Arc<dyn ActionManager>,
         llm: Arc<dyn LLMManager>,
         transcription: Arc<dyn TranscriptionManager>,
     ) -> Self {
         Self {
             docs,
+            actions,
             llm,
             transcription,
         }
@@ -101,6 +108,10 @@ impl LocalManager {
 impl Manager for LocalManager {
     fn docs(&self) -> Arc<dyn DocManager> {
         self.docs.clone()
+    }
+
+    fn actions(&self) -> Arc<dyn ActionManager> {
+        self.actions.clone()
     }
 
     fn llm(&self) -> Arc<dyn LLMManager> {

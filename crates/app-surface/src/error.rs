@@ -11,10 +11,10 @@ pub enum Error {
     #[error("database error: {0}")]
     Db(String),
 
-    #[error("document not found: {0}")]
+    #[error("not found: {0}")]
     NotFound(String),
 
-    #[error("document already exists: {0}")]
+    #[error("already exists: {0}")]
     AlreadyExists(String),
 
     #[error("schema not found: {0}")]

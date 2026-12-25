@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use crate::{DocManager, LLMManager, TranscriptionManager};
+use crate::{ActionManager, DocManager, LLMManager, TranscriptionManager};
 
 /// Entry point to every service.
 ///
@@ -8,6 +8,7 @@ use crate::{DocManager, LLMManager, TranscriptionManager};
 /// remote service can implement the same traits later.
 pub trait Manager: Send + Sync {
     fn docs(&self) -> Arc<dyn DocManager>;
+    fn actions(&self) -> Arc<dyn ActionManager>;
     fn llm(&self) -> Arc<dyn LLMManager>;
     fn transcription(&self) -> Arc<dyn TranscriptionManager>;
 }

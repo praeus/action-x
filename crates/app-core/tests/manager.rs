@@ -5,7 +5,7 @@ mod common;
 use std::sync::Arc;
 
 use app_core::{
-    docs::LocalDocManager, llm::UnavailableLLM, transcription::UnavailableTranscriber, AudioClip,
+    actions::{ActionDef, ActionSpec, LocalActionManager}, docs::LocalDocManager, llm::UnavailableLLM, transcription::UnavailableTranscriber, AudioClip,
     Error, GenerateOptions, ListQuery, LocalManager, Manager, ManagerConfig, ModelStatus, Scope,
 };
 use serde_json::json;
@@ -28,7 +28,7 @@ fn without_models(data_dir: &std::path::Path) -> ManagerConfig {
 async fn documents_work_through_the_manager() {
     let dir = tempfile::tempdir().unwrap();
     let manager: Arc<dyn Manager> =
-        Arc::new(LocalManager::start(without_models(dir.path())).await.unwrap());
+        Arc::new(LocalManager::start(without_models(dir.path()), Vec::new()).await.unwrap());
     assert!(dir.path().join("app.db").exists());
 
     let docs = manager.docs();
@@ -46,9 +46,21 @@ async fn documents_work_through_the_manager() {
 }
 
 #[tokio::test]
+async fn startup_actions_are_reachable_through_the_manager() {
+    let dir = tempfile::tempdir().unwrap();
+    let def = ActionDef::new("todos", "add_todo", ActionSpec::new("Add a todo", json!({"type": "object"})));
+    let manager = LocalManager::start(without_models(dir.path()), vec![def.clone()]).await.unwrap();
+    let action = manager.actions().get("todos", Scope::Namespace, "add_todo").await.unwrap();
+    assert_eq!(action, Some(def.action.clone()));
+
+    let twice = LocalManager::start(without_models(dir.path()), vec![def.clone(), def]).await;
+    assert!(matches!(twice.err(), Some(Error::AlreadyExists(_))));
+}
+
+#[tokio::test]
 async fn disabled_models_fail_fast() {
     let dir = tempfile::tempdir().unwrap();
-    let manager = LocalManager::start(without_models(dir.path()))
+    let manager = LocalManager::start(without_models(dir.path()), Vec::new())
         .await
         .unwrap();
     assert!(matches!(
@@ -77,6 +89,7 @@ async fn parts_can_be_swapped() {
     // Any implementation of the traits plugs in, e.g. a future remote client.
     let manager = LocalManager::from_parts(
         Arc::new(LocalDocManager::open_in_memory().await.unwrap()),
+        Arc::new(LocalActionManager::open(Vec::new()).await.unwrap()),
         Arc::new(UnavailableLLM("remote LLM offline".into())),
         Arc::new(UnavailableTranscriber("remote ASR offline".into())),
     );
@@ -107,7 +120,7 @@ fn all_services_start_and_answer() {
         // Reuse the models the other tests downloaded.
         config.llm.as_mut().unwrap().model_dir = common::model_dir();
         config.transcription.as_mut().unwrap().model_dir = common::model_dir();
-        let manager = LocalManager::start(config).await.unwrap();
+        let manager = LocalManager::start(config, Vec::new()).await.unwrap();
 
         let (llm, asr) = (manager.llm(), manager.transcription());
         let (llm_ready, asr_ready) = tokio::join!(llm.wait_ready(), asr.wait_ready());
