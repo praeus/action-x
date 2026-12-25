@@ -139,7 +139,7 @@ namespace of its actions, so the action `get` of the plugin `docs` is `docs/get`
 |---|---|
 | `load(plugin, settings)` | registers the plugin's actions with ActionManager, all or none |
 | `list()` | names of the loaded plugins |
-| `exec(namespace, plugin, action, input)` | runs any action for the UI or other trusted code, acting for `namespace` |
+| `exec(plugin, action, input)` | runs any action for the UI or other trusted code |
 
 `exec` checks the input against the action's input schema before the plugin sees
 it, and the result against the output schema. Plugins cannot be unloaded.
@@ -154,7 +154,8 @@ is not limited.
 
 **Documents.** A plugin reads and writes documents by running the actions of
 `docs`. These act for whoever runs them, so `gmail/send_mail` reaches documents
-in `gmail`, or global ones with `scope`, and cannot name another namespace.
+in `gmail`, or global ones with `scope`, and cannot name another namespace. Run
+from the UI, they use the namespace `docs`; the `doc_*` commands reach any.
 
 Two plugins are always loaded, and surface a manager each:
 
@@ -230,7 +231,7 @@ sample rate), `transcribe_wav`. The `doc_*`
 commands take a `namespace` and an optional `scope` (default `namespace`);
 `doc_list` and `doc_search` take the scope in `query`. `action_list` and
 `action_search` take an optional `namespace` filter in `query`. `plugin_exec`
-runs any action, acting for `namespace`. Errors are
+runs any action. Errors are
 `{kind, message, details}`.
 
 ```js
@@ -238,7 +239,7 @@ const { invoke, Channel } = window.__TAURI__.core;
 await invoke("doc_merge_upsert", { namespace: "notes", name: "n1", patch: { title: "Hi" } });
 const page = await invoke("doc_search", { namespace: "notes", text: "hi", query: { limit: 20 } });
 const hits = await invoke("action_search", { text: "send an email to Bob", query: { match: "any" } });
-const doc = await invoke("plugin_exec", { namespace: "notes", plugin: "docs", action: "get", input: { name: "n1" } });
+const doc = await invoke("plugin_exec", { plugin: "docs", action: "create", input: { contents: { title: "Hi" } } });
 const onEvent = new Channel();
 onEvent.onmessage = (m) => m.event === "token" && console.log(m.data);
 await invoke("llm_prompt_stream", { prompt: "Hello", onEvent });

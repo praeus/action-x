@@ -56,8 +56,8 @@ async fn built_in_plugins_run_through_the_manager() {
     assert!(manager.actions().get("docs", "get").await.unwrap().is_some());
 
     let input = json!({"name": "n1", "contents": {"title": "Hi"}});
-    plugins.exec("notes", "docs", "create", input).await.unwrap();
-    let stored = manager.docs().get("notes", Scope::Namespace, "n1").await.unwrap();
+    plugins.exec("docs", "create", input).await.unwrap();
+    let stored = manager.docs().get("docs", Scope::Namespace, "n1").await.unwrap();
     assert_eq!(stored.unwrap().contents["title"], "Hi");
 }
 

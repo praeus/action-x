@@ -207,8 +207,8 @@ impl ExecContext {
         }
     }
 
-    /// The namespace of the caller: the plugin whose action ran this one, or the
-    /// namespace the UI is acting for. An action that works on the caller's
+    /// The namespace of the caller, which is the name of the plugin whose action
+    /// ran this one. Run from the UI, it is this action's own plugin. An action that works on the caller's
     /// documents, as those of the `docs` plugin do, uses this one.
     pub fn caller(&self) -> &str {
         &self.caller
@@ -243,7 +243,8 @@ pub trait PluginManager: Send + Sync {
     async fn load(&self, plugin: Arc<dyn Plugin>, settings: PluginSettings) -> Result<()>;
     /// The names of the loaded plugins, sorted.
     async fn list(&self) -> Result<Vec<String>>;
-    /// Run any action, acting for `namespace`, which may not be `global`.
+    /// Run any action. A plugin's name is its namespace, so an action run this
+    /// way acts for its own plugin: `docs/get` reads the documents of `docs`.
     ///
     /// This is for the UI and other trusted code: `allowed_actions` does not
     /// apply. Plugins run actions with [`ExecContext::exec`].
@@ -252,13 +253,7 @@ pub trait PluginManager: Send + Sync {
     /// `Validation` if the input does not satisfy the action's schema, and with
     /// `Plugin` if the result does not. Errors of the action itself are returned
     /// as they are.
-    async fn exec(
-        &self,
-        namespace: &str,
-        plugin: &str,
-        action: &str,
-        input: Value,
-    ) -> Result<Value>;
+    async fn exec(&self, plugin: &str, action: &str, input: Value) -> Result<Value>;
 }
 
 /// Read an action's input into the type its parameters are described by.

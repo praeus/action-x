@@ -78,15 +78,8 @@ impl PluginManager for LocalPluginManager {
         Ok(self.0.plugins.read().unwrap().keys().cloned().collect())
     }
 
-    async fn exec(
-        &self,
-        namespace: &str,
-        plugin: &str,
-        action: &str,
-        input: Value,
-    ) -> Result<Value> {
-        validate_namespace(namespace)?;
-        self.0.run(namespace, None, plugin, action, input, 1).await
+    async fn exec(&self, plugin: &str, action: &str, input: Value) -> Result<Value> {
+        self.0.run(plugin, None, plugin, action, input, 1).await
     }
 }
 

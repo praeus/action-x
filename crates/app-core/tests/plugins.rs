@@ -112,10 +112,10 @@ impl App {
         self
     }
 
-    /// Run `plugin/action` as the UI, for the namespace `notes`.
+    /// Run `plugin/action` as the UI.
     async fn ui(&self, action: &str, input: Value) -> Result<Value> {
         let (plugin, action) = action.split_once('/').unwrap();
-        self.plugins.exec("notes", plugin, action, input).await
+        self.plugins.exec(plugin, action, input).await
     }
 
     /// Run `plugin/action` as the sample plugin `via`.
@@ -242,12 +242,6 @@ async fn reports_what_is_wrong_with_a_call() {
         let error = app.ui(action, input).await.unwrap_err();
         assert_eq!(error.kind(), kind, "{action}: {error}");
     }
-    let error = app
-        .plugins
-        .exec("global", "gmail", "nothing", json!({}))
-        .await
-        .unwrap_err();
-    assert_eq!(error.kind(), "invalid_name");
 }
 
 #[tokio::test]
@@ -402,6 +396,7 @@ async fn documents_are_those_of_the_plugin_or_global() {
     let app = App::new().await.with("gmail", &["docs/*"]).await;
     for (namespace, scope) in [
         ("gmail", Scope::Namespace),
+        ("docs", Scope::Namespace),
         ("notes", Scope::Namespace),
         ("notes", Scope::Global),
     ] {
@@ -417,7 +412,6 @@ async fn documents_are_those_of_the_plugin_or_global() {
     }
     let owner = |document: Value| document["contents"]["owner"].as_str().map(str::to_owned);
 
-    // The UI is acting for `notes`, but the plugin gets its own.
     let own = app
         .via("gmail", "docs/get", json!({"name": "d"}))
         .await
@@ -428,8 +422,9 @@ async fn documents_are_those_of_the_plugin_or_global() {
         .await
         .unwrap();
     assert_eq!(owner(global).unwrap(), "global");
+    // Run from the UI, `docs` is the plugin whose documents these are.
     let ui = app.ui("docs/get", json!({"name": "d"})).await.unwrap();
-    assert_eq!(owner(ui).unwrap(), "notes");
+    assert_eq!(owner(ui).unwrap(), "docs");
 
     // There is no way to name another namespace.
     let error = app
