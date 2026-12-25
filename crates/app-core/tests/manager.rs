@@ -144,14 +144,18 @@ async fn a_plugin_that_exceeds_its_time_limit_fails() {
 }
 
 #[tokio::test]
-async fn config_json_moves_the_data_and_plugins_folders() {
+async fn config_json_moves_the_folders() {
     let dir = tempfile::tempdir().unwrap();
-    let config = r#"{"data_dir": "data", "plugins_dir": "addons"}"#;
+    let config = r#"{"data_dir": "data", "models_dir": "big", "plugins_dir": "addons"}"#;
     std::fs::write(dir.path().join("config.json"), config).unwrap();
     let config = ManagerConfig::load(dir.path()).unwrap();
     assert_eq!(config.db_path, dir.path().join("data/app.db"));
     assert_eq!(config.plugins.plugins, dir.path().join("addons"));
     assert_eq!(config.plugins.logs, dir.path().join("data/logs/plugins"));
+    #[cfg(feature = "llm")]
+    assert_eq!(config.llm.unwrap().model_dir, dir.path().join("big"));
+    #[cfg(feature = "transcription")]
+    assert_eq!(config.transcription.unwrap().model_dir, dir.path().join("big"));
 }
 
 #[tokio::test]

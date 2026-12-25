@@ -48,12 +48,12 @@ impl ManagerConfig {
         Ok(Self::in_folders(&Folders::load(app_dir)?))
     }
 
-    /// Everything enabled with default models: in the data folder, the database
-    /// at `app.db`, models under `models` and plugin logs under `logs/plugins`.
+    /// Everything enabled with default models, kept in the models folder. The data
+    /// folder has the database at `app.db` and plugin logs under `logs/plugins`.
     pub fn in_folders(folders: &Folders) -> Self {
         let data_dir = &folders.data;
         #[cfg(any(feature = "llm", feature = "transcription"))]
-        let models = data_dir.join("models");
+        let models = &folders.models;
         Self {
             db_path: data_dir.join("app.db"),
             plugins: PluginFolders {
@@ -61,9 +61,9 @@ impl ManagerConfig {
                 logs: data_dir.join("logs").join("plugins"),
             },
             #[cfg(feature = "llm")]
-            llm: Some(LlmConfig::new(&models)),
+            llm: Some(LlmConfig::new(models)),
             #[cfg(feature = "transcription")]
-            transcription: Some(TranscriberConfig::new(&models)),
+            transcription: Some(TranscriberConfig::new(models)),
         }
     }
 }

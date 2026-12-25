@@ -15,8 +15,10 @@ pub const CONFIG_FILE: &str = "config.json";
 /// Where the app keeps its files, as set by `config.json`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Folders {
-    /// Databases, models and logs.
+    /// Databases and logs.
     pub data: PathBuf,
+    /// The models of the LLM and transcription. Missing ones are downloaded here.
+    pub models: PathBuf,
     /// Installed plugins, and `plugins.json`.
     pub plugins: PathBuf,
 }
@@ -28,14 +30,17 @@ struct ConfigFile {
     #[serde(default)]
     data_dir: Option<PathBuf>,
     #[serde(default)]
+    models_dir: Option<PathBuf>,
+    #[serde(default)]
     plugins_dir: Option<PathBuf>,
 }
 
 impl Folders {
-    /// The defaults: `app_dir` itself for data, and `plugins` in it.
+    /// The defaults: `app_dir` itself for data, and `models` and `plugins` in it.
     pub fn new(app_dir: impl Into<PathBuf>) -> Self {
         let data = app_dir.into();
         Self {
+            models: data.join("models"),
             plugins: data.join("plugins"),
             data,
         }
@@ -43,16 +48,17 @@ impl Folders {
 
     /// Read `config.json` in `app_dir`. Relative paths in it start from
     /// `app_dir`. Whatever it leaves out has the default, as does everything if
-    /// there is no such file.
+    /// there is no such file. The default for models is `models` in the data
+    /// folder, wherever that is.
     pub fn load(app_dir: impl Into<PathBuf>) -> Result<Self> {
         let app_dir = app_dir.into();
         let file: ConfigFile = read_json_if_exists(&app_dir.join(CONFIG_FILE))?.unwrap_or_default();
-        let data = file.data_dir.map(|dir| app_dir.join(dir));
-        let plugins = file.plugins_dir.map(|dir| app_dir.join(dir));
-        let defaults = Self::new(app_dir);
+        let resolve = |dir: Option<PathBuf>| dir.map(|dir| app_dir.join(dir));
+        let data = resolve(file.data_dir).unwrap_or_else(|| app_dir.clone());
         Ok(Self {
-            data: data.unwrap_or(defaults.data),
-            plugins: plugins.unwrap_or(defaults.plugins),
+            models: resolve(file.models_dir).unwrap_or_else(|| data.join("models")),
+            plugins: resolve(file.plugins_dir).unwrap_or_else(|| app_dir.join("plugins")),
+            data,
         })
     }
 }
@@ -88,6 +94,7 @@ mod tests {
         let folders = Folders::load(dir.path()).unwrap();
         assert_eq!(folders, Folders::new(dir.path()));
         assert_eq!(folders.data, dir.path());
+        assert_eq!(folders.models, dir.path().join("models"));
         assert_eq!(folders.plugins, dir.path().join("plugins"));
     }
 
@@ -101,6 +108,14 @@ mod tests {
         let folders = Folders::load(dir.path()).unwrap();
         assert_eq!(folders.data, dir.path().join("data"));
         assert_eq!(folders.plugins, elsewhere.path());
+        // Follows the data folder unless it is set too.
+        assert_eq!(folders.models, dir.path().join("data/models"));
+
+        let config = serde_json::json!({"data_dir": "data", "models_dir": "big/models"});
+        std::fs::write(dir.path().join(CONFIG_FILE), config.to_string()).unwrap();
+        let folders = Folders::load(dir.path()).unwrap();
+        assert_eq!(folders.data, dir.path().join("data"));
+        assert_eq!(folders.models, dir.path().join("big/models"));
     }
 
     #[test]

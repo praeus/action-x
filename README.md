@@ -217,10 +217,13 @@ Relative paths start from the folder of the file they are in.
 defaults:
 
 ```json
-{ "data_dir": ".", "plugins_dir": "plugins" }
+{ "data_dir": ".", "models_dir": "models", "plugins_dir": "plugins" }
 ```
 
-The data folder holds `app.db`, `models/` and `logs/plugins/<plugin>.log`.
+The data folder holds `app.db` and `logs/plugins/<plugin>.log`. The models folder
+holds the LLM and transcription models. If only `data_dir` is set, it is `models` in
+the data folder. After changing either, move the model files too, or they are
+downloaded again.
 
 `plugins.json` in the plugins folder lists what to load at startup:
 
@@ -354,7 +357,8 @@ with SenseVoice int8 (~240 MB, zh/en/ja/ko/yue). SenseVoice is an offline
 model, so there is no streaming; sherpa-onnx's VAD could chunk live audio
 into clips if that is needed later.
 
-Models are stored in `models/` in the data folder.
+Models are downloaded to the models folder and loaded from it: see
+[Folders and config files](#folders-and-config-files).
 
 ## Tauri commands
 
