@@ -1,4 +1,4 @@
-package com.praeus.actionx
+package org.praeus.actionx
 
 import android.os.Bundle
 import android.view.View
