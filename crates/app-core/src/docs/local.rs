@@ -11,8 +11,8 @@ use serde_json::Value;
 use tokio::sync::Mutex;
 
 use super::{
-    path, DocManager, Document, FilterOp, ListQuery, Page, SearchHit, SortDirection, SortKey,
-    MAX_PAGE_SIZE,
+    path, DocManager, Document, FilterOp, ListQuery, ListScope, Page, Scope, SearchHit,
+    SortDirection, SortKey, MAX_PAGE_SIZE,
 };
 use crate::name::{validate_name, validate_namespace, GLOBAL_NAMESPACE};
 use crate::{Error, Result};
@@ -200,11 +200,12 @@ impl LocalDocManager {
     }
 
     /// Run a read-modify-write on one document inside an immediate transaction.
-    async fn modify<F>(&self, namespace: &str, name: &str, f: F) -> Result<Document>
+    async fn modify<F>(&self, namespace: &str, scope: Scope, name: &str, f: F) -> Result<Document>
     where
         F: FnOnce(&mut Document) -> Result<bool> + Send,
     {
-        validate_key(namespace, name)?;
+        let namespace = resolve(namespace, scope)?;
+        validate_name(name)?;
         let conn = self.conn.lock().await;
         let tx = conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -282,8 +283,9 @@ impl DocManager for LocalDocManager {
         self.check(&conn, Some(schema), contents).await
     }
 
-    async fn verify(&self, namespace: &str, name: &str) -> Result<()> {
-        validate_key(namespace, name)?;
+    async fn verify(&self, namespace: &str, scope: Scope, name: &str) -> Result<()> {
+        let namespace = resolve(namespace, scope)?;
+        validate_name(name)?;
         let conn = self.conn.lock().await;
         let document = fetch(&conn, namespace, name)
             .await?
@@ -295,11 +297,13 @@ impl DocManager for LocalDocManager {
     async fn create(
         &self,
         namespace: &str,
+        scope: Scope,
         name: &str,
         schema: Option<&str>,
         contents: Value,
     ) -> Result<Document> {
-        validate_key(namespace, name)?;
+        let namespace = resolve(namespace, scope)?;
+        validate_name(name)?;
         let conn = self.conn.lock().await;
         self.insert(&conn, namespace, name, schema, contents).await
     }
@@ -307,60 +311,85 @@ impl DocManager for LocalDocManager {
     async fn create_in(
         &self,
         namespace: &str,
+        scope: Scope,
         schema: Option<&str>,
         contents: Value,
     ) -> Result<Document> {
-        validate_namespace(namespace)?;
+        let namespace = resolve(namespace, scope)?;
         let name = &uuid::Uuid::new_v4().to_string();
         let conn = self.conn.lock().await;
         self.insert(&conn, namespace, name, schema, contents).await
     }
 
-    async fn get(&self, namespace: &str, name: &str) -> Result<Option<Document>> {
-        validate_key(namespace, name)?;
+    async fn get(&self, namespace: &str, scope: Scope, name: &str) -> Result<Option<Document>> {
+        let namespace = resolve(namespace, scope)?;
+        validate_name(name)?;
         let conn = self.conn.lock().await;
         fetch(&conn, namespace, name).await
     }
 
-    async fn get_contents(&self, namespace: &str, name: &str) -> Result<Option<Value>> {
-        Ok(self.get(namespace, name).await?.map(|d| d.contents))
+    async fn get_contents(
+        &self,
+        namespace: &str,
+        scope: Scope,
+        name: &str,
+    ) -> Result<Option<Value>> {
+        Ok(self.get(namespace, scope, name).await?.map(|d| d.contents))
     }
 
-    async fn set_contents(&self, namespace: &str, name: &str, contents: Value) -> Result<Document> {
-        self.modify(namespace, name, |document| {
+    async fn set_contents(
+        &self,
+        namespace: &str,
+        scope: Scope,
+        name: &str,
+        contents: Value,
+    ) -> Result<Document> {
+        self.modify(namespace, scope, name, |document| {
             document.contents = contents;
             Ok(true)
         })
         .await
     }
 
-    async fn get_field(&self, namespace: &str, name: &str, field: &str) -> Result<Option<Value>> {
+    async fn get_field(
+        &self,
+        namespace: &str,
+        scope: Scope,
+        name: &str,
+        field: &str,
+    ) -> Result<Option<Value>> {
         let segments = path::parse(field)?;
-        let document = self
-            .get(namespace, name)
-            .await?
-            .ok_or_else(|| Error::NotFound(key(namespace, name)))?;
+        let Some(document) = self.get(namespace, scope, name).await? else {
+            return Err(Error::NotFound(key(resolve(namespace, scope)?, name)));
+        };
         Ok(path::get(&document.contents, &segments).cloned())
     }
 
     async fn set_field(
         &self,
         namespace: &str,
+        scope: Scope,
         name: &str,
         field: &str,
         value: Value,
     ) -> Result<Document> {
         let segments = path::parse(field)?;
-        self.modify(namespace, name, |document| {
+        self.modify(namespace, scope, name, |document| {
             path::set(&mut document.contents, &segments, value, field)?;
             Ok(true)
         })
         .await
     }
 
-    async fn remove_field(&self, namespace: &str, name: &str, field: &str) -> Result<Document> {
+    async fn remove_field(
+        &self,
+        namespace: &str,
+        scope: Scope,
+        name: &str,
+        field: &str,
+    ) -> Result<Document> {
         let segments = path::parse(field)?;
-        self.modify(namespace, name, |document| {
+        self.modify(namespace, scope, name, |document| {
             path::remove(&mut document.contents, &segments, field)
         })
         .await
@@ -369,11 +398,13 @@ impl DocManager for LocalDocManager {
     async fn merge_upsert(
         &self,
         namespace: &str,
+        scope: Scope,
         name: &str,
         schema: Option<&str>,
         patch: Value,
     ) -> Result<Document> {
-        validate_key(namespace, name)?;
+        let namespace = resolve(namespace, scope)?;
+        validate_name(name)?;
         let conn = self.conn.lock().await;
         let tx = conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -397,8 +428,9 @@ impl DocManager for LocalDocManager {
         Ok(document)
     }
 
-    async fn exists(&self, namespace: &str, name: &str) -> Result<bool> {
-        validate_key(namespace, name)?;
+    async fn exists(&self, namespace: &str, scope: Scope, name: &str) -> Result<bool> {
+        let namespace = resolve(namespace, scope)?;
+        validate_name(name)?;
         let conn = self.conn.lock().await;
         let mut rows = conn
             .query(
@@ -409,8 +441,9 @@ impl DocManager for LocalDocManager {
         Ok(rows.next().await?.is_some())
     }
 
-    async fn delete(&self, namespace: &str, name: &str) -> Result<bool> {
-        validate_key(namespace, name)?;
+    async fn delete(&self, namespace: &str, scope: Scope, name: &str) -> Result<bool> {
+        let namespace = resolve(namespace, scope)?;
+        validate_name(name)?;
         let conn = self.conn.lock().await;
         Ok(conn
             .execute(
@@ -423,7 +456,7 @@ impl DocManager for LocalDocManager {
 
     async fn list(&self, namespace: &str, query: &ListQuery) -> Result<Page<Document>> {
         let mut sql = Sql::default();
-        sql.visible_from(namespace)?;
+        sql.scope(namespace, query.scope)?;
         sql.where_clause(query)?;
         let where_params = sql.params.clone();
         let order = sql.order_by(query, false)?;
@@ -465,7 +498,7 @@ impl DocManager for LocalDocManager {
         let mut sql = Sql::default();
         sql.params.push(SqlValue::Text(fts));
         sql.where_ = "WHERE document_fts MATCH ?".into();
-        sql.visible_from(namespace)?;
+        sql.scope(namespace, query.scope)?;
         sql.where_clause(query)?;
         let where_params = sql.params.clone();
         let order = sql.order_by(query, true)?;
@@ -528,14 +561,20 @@ impl Sql {
         Ok(())
     }
 
-    /// Only what a caller in `namespace` may see: its own documents and the
-    /// global ones.
-    fn visible_from(&mut self, namespace: &str) -> Result<()> {
+    /// Only the documents `scope` covers for a caller in `namespace`.
+    fn scope(&mut self, namespace: &str, scope: ListScope) -> Result<()> {
         validate_namespace(namespace)?;
-        self.and("d.namespace IN (?, ?)");
-        self.params.push(SqlValue::Text(namespace.to_owned()));
-        self.params
-            .push(SqlValue::Text(GLOBAL_NAMESPACE.to_owned()));
+        let (condition, namespaces) = match scope {
+            ListScope::Namespace => ("d.namespace = ?", vec![namespace]),
+            ListScope::Global => ("d.namespace = ?", vec![GLOBAL_NAMESPACE]),
+            ListScope::Both => ("d.namespace IN (?, ?)", vec![namespace, GLOBAL_NAMESPACE]),
+        };
+        self.and(condition);
+        self.params.extend(
+            namespaces
+                .into_iter()
+                .map(|ns| SqlValue::Text(ns.to_owned())),
+        );
         Ok(())
     }
 
@@ -635,9 +674,13 @@ impl Sql {
     }
 }
 
-fn validate_key(namespace: &str, name: &str) -> Result<()> {
+/// The stored namespace that `scope` selects for a caller in `namespace`.
+fn resolve(namespace: &str, scope: Scope) -> Result<&str> {
     validate_namespace(namespace)?;
-    validate_name(name)
+    Ok(match scope {
+        Scope::Namespace => namespace,
+        Scope::Global => GLOBAL_NAMESPACE,
+    })
 }
 
 /// How a document is named in error messages.

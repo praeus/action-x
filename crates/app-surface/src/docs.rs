@@ -9,7 +9,7 @@ use crate::Result;
 /// A stored document.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Document {
-    /// Which callers see the document; `global` documents are seen by all.
+    /// The namespace holding the document; `global` for a global document.
     pub namespace: String,
     /// Unique within the namespace.
     pub name: String,
@@ -21,6 +21,31 @@ pub struct Document {
     pub created_at: i64,
     /// Unix time in milliseconds.
     pub updated_at: i64,
+}
+
+/// Where an operation on a single document looks for it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Scope {
+    /// The caller's own namespace.
+    #[default]
+    Namespace,
+    /// The global namespace, shared by all callers.
+    Global,
+}
+
+/// Which documents a listing or search covers.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ListScope {
+    /// Only the caller's own namespace.
+    Namespace,
+    /// Only the global namespace.
+    Global,
+    /// The caller's namespace and the global one. A name used in both gives
+    /// two results.
+    #[default]
+    Both,
 }
 
 /// How to compare a field in a [`FieldFilter`].
@@ -118,6 +143,9 @@ fn default_limit() -> u32 {
 /// [`DocManager::search`].
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ListQuery {
+    /// The caller's namespace, the global one, or both (the default).
+    #[serde(default)]
+    pub scope: ListScope,
     /// Only documents of this schema.
     #[serde(default)]
     pub schema: Option<String>,
@@ -139,6 +167,7 @@ pub struct ListQuery {
 impl Default for ListQuery {
     fn default() -> Self {
         Self {
+            scope: ListScope::default(),
             schema: None,
             filters: Vec::new(),
             sort: Vec::new(),
@@ -151,6 +180,11 @@ impl Default for ListQuery {
 impl ListQuery {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    pub fn scope(mut self, scope: ListScope) -> Self {
+        self.scope = scope;
+        self
     }
 
     pub fn schema(mut self, schema: impl Into<String>) -> Self {
@@ -202,15 +236,16 @@ pub struct SearchHit {
 
 /// Documents, their schemas, and search.
 ///
-/// A document is addressed by its namespace and its name, in that order. Both
-/// may hold only ASCII letters, digits, `-` and `_`; anything else fails with
-/// `InvalidName`. The same name can be used in several namespaces.
+/// Every operation on documents takes the namespace of the caller. A [`Scope`]
+/// says whether a single document is in that namespace or in the global one,
+/// which all callers share; there is no fallback from one to the other.
+/// [`DocManager::list`] and [`DocManager::search`] cover either or both, as
+/// [`ListQuery::scope`] says, and never any other namespace.
 ///
-/// The namespace [`GLOBAL_NAMESPACE`](crate::GLOBAL_NAMESPACE) (`"global"`) is
-/// reserved for documents shared with every caller: [`DocManager::list`] and
-/// [`DocManager::search`] return the documents of the namespace they are given
-/// plus the global ones, and never any others. All other methods act on exactly
-/// the namespace they are given, with no fallback to the global one.
+/// Namespaces and names may hold only ASCII letters, digits, `-` and `_`. The
+/// namespace [`GLOBAL_NAMESPACE`](crate::GLOBAL_NAMESPACE) (`"global"`) is
+/// reserved and cannot be passed as the caller's. Anything else fails with
+/// `InvalidName`. The same name can be used in several namespaces.
 ///
 /// Schemas are not namespaced.
 ///
@@ -231,15 +266,16 @@ pub trait DocManager: Send + Sync {
     /// Check contents against a named schema without storing anything.
     async fn validate(&self, schema: &str, contents: &Value) -> Result<()>;
     /// Re-check a stored document against its schema (schemas can change).
-    async fn verify(&self, namespace: &str, name: &str) -> Result<()>;
+    async fn verify(&self, namespace: &str, scope: Scope, name: &str) -> Result<()>;
 
     // ----- documents -----------------------------------------------------
 
     /// Store a new document. Fails with `AlreadyExists` if the name is taken
-    /// in this namespace.
+    /// in the namespace `scope` selects.
     async fn create(
         &self,
         namespace: &str,
+        scope: Scope,
         name: &str,
         schema: Option<&str>,
         contents: Value,
@@ -248,28 +284,53 @@ pub trait DocManager: Send + Sync {
     async fn create_in(
         &self,
         namespace: &str,
+        scope: Scope,
         schema: Option<&str>,
         contents: Value,
     ) -> Result<Document>;
-    async fn get(&self, namespace: &str, name: &str) -> Result<Option<Document>>;
+    async fn get(&self, namespace: &str, scope: Scope, name: &str) -> Result<Option<Document>>;
     /// The contents alone; `None` if there is no such document.
-    async fn get_contents(&self, namespace: &str, name: &str) -> Result<Option<Value>>;
+    async fn get_contents(
+        &self,
+        namespace: &str,
+        scope: Scope,
+        name: &str,
+    ) -> Result<Option<Value>>;
     /// Replace the whole contents. Fails with `NotFound` if absent.
-    async fn set_contents(&self, namespace: &str, name: &str, contents: Value) -> Result<Document>;
+    async fn set_contents(
+        &self,
+        namespace: &str,
+        scope: Scope,
+        name: &str,
+        contents: Value,
+    ) -> Result<Document>;
     /// One field of the contents. `NotFound` if the document is absent, `None`
     /// if the field is.
-    async fn get_field(&self, namespace: &str, name: &str, path: &str) -> Result<Option<Value>>;
+    async fn get_field(
+        &self,
+        namespace: &str,
+        scope: Scope,
+        name: &str,
+        path: &str,
+    ) -> Result<Option<Value>>;
     /// Set one field, creating intermediate objects as needed. For arrays the
     /// last segment may be an existing index, the length, or `-` to append.
     async fn set_field(
         &self,
         namespace: &str,
+        scope: Scope,
         name: &str,
         path: &str,
         value: Value,
     ) -> Result<Document>;
     /// Remove one field. Returns the document unchanged if the field is absent.
-    async fn remove_field(&self, namespace: &str, name: &str, path: &str) -> Result<Document>;
+    async fn remove_field(
+        &self,
+        namespace: &str,
+        scope: Scope,
+        name: &str,
+        path: &str,
+    ) -> Result<Document>;
     /// Create the document from `patch` if absent, else apply `patch` to it as
     /// a JSON Merge Patch (RFC 7396: objects merge recursively, `null` deletes
     /// a key, anything else replaces). `schema` of `None` keeps the document's
@@ -277,21 +338,22 @@ pub trait DocManager: Send + Sync {
     async fn merge_upsert(
         &self,
         namespace: &str,
+        scope: Scope,
         name: &str,
         schema: Option<&str>,
         patch: Value,
     ) -> Result<Document>;
-    async fn exists(&self, namespace: &str, name: &str) -> Result<bool>;
-    async fn delete(&self, namespace: &str, name: &str) -> Result<bool>;
+    async fn exists(&self, namespace: &str, scope: Scope, name: &str) -> Result<bool>;
+    async fn delete(&self, namespace: &str, scope: Scope, name: &str) -> Result<bool>;
 
     // ----- queries -------------------------------------------------------
 
-    /// The documents in `namespace` and in the global namespace.
+    /// The documents that `query.scope` covers for a caller in `namespace`.
     async fn list(&self, namespace: &str, query: &ListQuery) -> Result<Page<Document>>;
-    /// Full-text search over every string value in the documents (FTS5) in
-    /// `namespace` and in the global namespace. Each whitespace separated word
-    /// must appear; the last one matches as a prefix, so it works for
-    /// search-as-you-type.
+    /// Full-text search (FTS5) over every string value in the documents that
+    /// `query.scope` covers for a caller in `namespace`. Each whitespace
+    /// separated word must appear; the last one matches as a prefix, so it
+    /// works for search-as-you-type.
     async fn search(
         &self,
         namespace: &str,

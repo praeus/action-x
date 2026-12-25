@@ -1,8 +1,9 @@
 //! DocManager behaviour against a real libSQL database.
 
+use app_core::Scope::{self, Global, Namespace};
 use app_core::{
-    DocManager, Document, Error, FieldFilter, FilterOp, ListQuery, LocalDocManager, Page,
-    SearchHit, Sort, SortKey, GLOBAL_NAMESPACE,
+    DocManager, Document, Error, FieldFilter, FilterOp, ListQuery, ListScope, LocalDocManager,
+    Page, SearchHit, Sort, SortKey, GLOBAL_NAMESPACE,
 };
 use serde_json::{json, Value};
 
@@ -41,6 +42,7 @@ async fn db_with_people() -> LocalDocManager {
     ] {
         db.create(
             NS,
+            Namespace,
             id,
             Some("person"),
             json!({"name": name, "age": age, "address": {"city": city}}),
@@ -118,18 +120,18 @@ async fn schema_in_use_cannot_be_deleted() {
 #[tokio::test]
 async fn verify_rechecks_after_schema_change() {
     let db = db_with_people().await;
-    db.verify(NS, "p1").await.unwrap();
+    db.verify(NS, Namespace, "p1").await.unwrap();
     // Tighten the schema: existing data no longer fits.
     let mut stricter = person_schema();
     stricter["properties"]["age"]["maximum"] = json!(50);
     db.put_schema("person", stricter).await.unwrap();
-    db.verify(NS, "p1").await.unwrap();
+    db.verify(NS, Namespace, "p1").await.unwrap();
     assert!(matches!(
-        db.verify(NS, "p3").await,
+        db.verify(NS, Namespace, "p3").await,
         Err(Error::Validation(_))
     ));
     assert!(matches!(
-        db.verify(NS, "zzz").await,
+        db.verify(NS, Namespace, "zzz").await,
         Err(Error::NotFound(_))
     ));
 }
@@ -140,20 +142,26 @@ async fn verify_rechecks_after_schema_change() {
 async fn create_and_get() {
     let db = db().await;
     let e = db
-        .create_in(NS, None, json!({"title": "hello"}))
+        .create_in(NS, Namespace, None, json!({"title": "hello"}))
         .await
         .unwrap();
     assert_eq!(e.name.len(), 36, "uuid name");
     assert_eq!(e.schema, None);
     assert!(e.created_at > 0 && e.created_at == e.updated_at);
 
-    assert_eq!(db.get(NS, &e.name).await.unwrap(), Some(e.clone()));
     assert_eq!(
-        db.get_contents(NS, &e.name).await.unwrap(),
+        db.get(NS, Namespace, &e.name).await.unwrap(),
+        Some(e.clone())
+    );
+    assert_eq!(
+        db.get_contents(NS, Namespace, &e.name).await.unwrap(),
         Some(json!({"title": "hello"}))
     );
-    assert_eq!(db.get(NS, "missing").await.unwrap(), None);
-    assert_eq!(db.get_contents(NS, "missing").await.unwrap(), None);
+    assert_eq!(db.get(NS, Namespace, "missing").await.unwrap(), None);
+    assert_eq!(
+        db.get_contents(NS, Namespace, "missing").await.unwrap(),
+        None
+    );
 }
 
 #[tokio::test]
@@ -161,16 +169,16 @@ async fn create_validates_against_schema() {
     let db = db().await;
     db.put_schema("person", person_schema()).await.unwrap();
     let err = db
-        .create_in(NS, Some("person"), json!({"age": 3}))
+        .create_in(NS, Namespace, Some("person"), json!({"age": 3}))
         .await
         .unwrap_err();
     assert!(matches!(err, Error::Validation(_)), "{err:?}");
     assert!(matches!(
-        db.create_in(NS, Some("nope"), json!({})).await,
+        db.create_in(NS, Namespace, Some("nope"), json!({})).await,
         Err(Error::SchemaNotFound(_))
     ));
     let e = db
-        .create_in(NS, Some("person"), json!({"name": "Ada"}))
+        .create_in(NS, Namespace, Some("person"), json!({"name": "Ada"}))
         .await
         .unwrap();
     assert_eq!(e.schema.as_deref(), Some("person"));
@@ -179,13 +187,13 @@ async fn create_validates_against_schema() {
 #[tokio::test]
 async fn create_rejects_duplicates() {
     let db = db().await;
-    db.create(NS, "a", None, json!(1)).await.unwrap();
+    db.create(NS, Namespace, "a", None, json!(1)).await.unwrap();
     assert!(matches!(
-        db.create(NS, "a", None, json!(2)).await,
+        db.create(NS, Namespace, "a", None, json!(2)).await,
         Err(Error::AlreadyExists(_))
     ));
     assert!(matches!(
-        db.create(NS, "", None, json!(2)).await,
+        db.create(NS, Namespace, "", None, json!(2)).await,
         Err(Error::InvalidName(_))
     ));
 }
@@ -193,9 +201,9 @@ async fn create_rejects_duplicates() {
 #[tokio::test]
 async fn set_contents_replaces_and_validates() {
     let db = db_with_people().await;
-    let before = db.get(NS, "p1").await.unwrap().unwrap();
+    let before = db.get(NS, Namespace, "p1").await.unwrap().unwrap();
     let after = db
-        .set_contents(NS, "p1", json!({"name": "Augusta Ada King"}))
+        .set_contents(NS, Namespace, "p1", json!({"name": "Augusta Ada King"}))
         .await
         .unwrap();
     assert_eq!(after.contents, json!({"name": "Augusta Ada King"}));
@@ -203,16 +211,17 @@ async fn set_contents_replaces_and_validates() {
     assert!(after.updated_at >= before.updated_at);
 
     assert!(matches!(
-        db.set_contents(NS, "p1", json!({"age": 1})).await,
+        db.set_contents(NS, Namespace, "p1", json!({"age": 1}))
+            .await,
         Err(Error::Validation(_))
     ));
     // The failed write left the stored document alone.
     assert_eq!(
-        db.get(NS, "p1").await.unwrap().unwrap().contents,
+        db.get(NS, Namespace, "p1").await.unwrap().unwrap().contents,
         after.contents
     );
     assert!(matches!(
-        db.set_contents(NS, "missing", json!({})).await,
+        db.set_contents(NS, Namespace, "missing", json!({})).await,
         Err(Error::NotFound(_))
     ));
 }
@@ -220,11 +229,11 @@ async fn set_contents_replaces_and_validates() {
 #[tokio::test]
 async fn exists_and_delete() {
     let db = db_with_people().await;
-    assert!(db.exists(NS, "p1").await.unwrap());
-    assert!(!db.exists(NS, "nope").await.unwrap());
-    assert!(db.delete(NS, "p1").await.unwrap());
-    assert!(!db.delete(NS, "p1").await.unwrap());
-    assert!(!db.exists(NS, "p1").await.unwrap());
+    assert!(db.exists(NS, Namespace, "p1").await.unwrap());
+    assert!(!db.exists(NS, Namespace, "nope").await.unwrap());
+    assert!(db.delete(NS, Namespace, "p1").await.unwrap());
+    assert!(!db.delete(NS, Namespace, "p1").await.unwrap());
+    assert!(!db.exists(NS, Namespace, "p1").await.unwrap());
 }
 
 // ----- fields ----------------------------------------------------------------
@@ -233,20 +242,32 @@ async fn exists_and_delete() {
 async fn get_field() {
     let db = db_with_people().await;
     assert_eq!(
-        db.get_field(NS, "p1", "/address/city").await.unwrap(),
+        db.get_field(NS, Namespace, "p1", "/address/city")
+            .await
+            .unwrap(),
         Some(json!("London"))
     );
     assert_eq!(
-        db.get_field(NS, "p1", "address.city").await.unwrap(),
+        db.get_field(NS, Namespace, "p1", "address.city")
+            .await
+            .unwrap(),
         Some(json!("London"))
     );
     assert_eq!(
-        db.get_field(NS, "p1", "").await.unwrap().unwrap()["age"],
+        db.get_field(NS, Namespace, "p1", "")
+            .await
+            .unwrap()
+            .unwrap()["age"],
         json!(36)
     );
-    assert_eq!(db.get_field(NS, "p1", "/address/zip").await.unwrap(), None);
+    assert_eq!(
+        db.get_field(NS, Namespace, "p1", "/address/zip")
+            .await
+            .unwrap(),
+        None
+    );
     assert!(matches!(
-        db.get_field(NS, "nope", "/name").await,
+        db.get_field(NS, Namespace, "nope", "/name").await,
         Err(Error::NotFound(_))
     ));
 }
@@ -254,11 +275,14 @@ async fn get_field() {
 #[tokio::test]
 async fn set_field_creates_paths_and_validates() {
     let db = db_with_people().await;
-    let e = db.set_field(NS, "p1", "/age", json!(37)).await.unwrap();
+    let e = db
+        .set_field(NS, Namespace, "p1", "/age", json!(37))
+        .await
+        .unwrap();
     assert_eq!(e.contents["age"], json!(37));
 
     let e = db
-        .set_field(NS, "p1", "address.zip", json!("NW1"))
+        .set_field(NS, Namespace, "p1", "address.zip", json!("NW1"))
         .await
         .unwrap();
     assert_eq!(
@@ -266,32 +290,34 @@ async fn set_field_creates_paths_and_validates() {
         json!({"city": "London", "zip": "NW1"})
     );
 
-    db.set_field(NS, "p1", "/tags", json!(["math"]))
+    db.set_field(NS, Namespace, "p1", "/tags", json!(["math"]))
         .await
         .unwrap();
     let e = db
-        .set_field(NS, "p1", "/tags/-", json!("poetry"))
+        .set_field(NS, Namespace, "p1", "/tags/-", json!("poetry"))
         .await
         .unwrap();
     assert_eq!(e.contents["tags"], json!(["math", "poetry"]));
 
     // Schema violation: nothing is written.
     assert!(matches!(
-        db.set_field(NS, "p1", "/age", json!("old")).await,
+        db.set_field(NS, Namespace, "p1", "/age", json!("old"))
+            .await,
         Err(Error::Validation(_))
     ));
     assert_eq!(
-        db.get_field(NS, "p1", "/age").await.unwrap(),
+        db.get_field(NS, Namespace, "p1", "/age").await.unwrap(),
         Some(json!(37))
     );
 
     // Path through a scalar.
     assert!(matches!(
-        db.set_field(NS, "p1", "/age/years", json!(1)).await,
+        db.set_field(NS, Namespace, "p1", "/age/years", json!(1))
+            .await,
         Err(Error::InvalidPath(_))
     ));
     assert!(matches!(
-        db.set_field(NS, "nope", "/a", json!(1)).await,
+        db.set_field(NS, Namespace, "nope", "/a", json!(1)).await,
         Err(Error::NotFound(_))
     ));
 }
@@ -299,15 +325,18 @@ async fn set_field_creates_paths_and_validates() {
 #[tokio::test]
 async fn remove_field() {
     let db = db_with_people().await;
-    let e = db.remove_field(NS, "p1", "/address").await.unwrap();
+    let e = db
+        .remove_field(NS, Namespace, "p1", "/address")
+        .await
+        .unwrap();
     assert_eq!(e.contents, json!({"name": "Ada Lovelace", "age": 36}));
     // Removing a required field breaks the schema.
     assert!(matches!(
-        db.remove_field(NS, "p1", "/name").await,
+        db.remove_field(NS, Namespace, "p1", "/name").await,
         Err(Error::Validation(_))
     ));
     // Absent field: unchanged.
-    let same = db.remove_field(NS, "p1", "/nope").await.unwrap();
+    let same = db.remove_field(NS, Namespace, "p1", "/nope").await.unwrap();
     assert_eq!(same.updated_at, e.updated_at);
 }
 
@@ -321,6 +350,7 @@ async fn merge_upsert_creates_then_merges() {
     let created = db
         .merge_upsert(
             NS,
+            Namespace,
             "x",
             Some("person"),
             json!({"name": "Ada", "address": {"city": "London"}, "drop": null}),
@@ -335,6 +365,7 @@ async fn merge_upsert_creates_then_merges() {
     let merged = db
         .merge_upsert(
             NS,
+            Namespace,
             "x",
             None,
             json!({"age": 36, "address": {"zip": "NW1"}, "name": "Ada L."}),
@@ -350,18 +381,19 @@ async fn merge_upsert_creates_then_merges() {
 
     // null deletes a key.
     let merged = db
-        .merge_upsert(NS, "x", None, json!({"address": null}))
+        .merge_upsert(NS, Namespace, "x", None, json!({"address": null}))
         .await
         .unwrap();
     assert_eq!(merged.contents, json!({"name": "Ada L.", "age": 36}));
 
     // A merge that breaks the schema is refused.
     assert!(matches!(
-        db.merge_upsert(NS, "x", None, json!({"name": null})).await,
+        db.merge_upsert(NS, Namespace, "x", None, json!({"name": null}))
+            .await,
         Err(Error::Validation(_))
     ));
     assert_eq!(
-        db.get_field(NS, "x", "/name").await.unwrap(),
+        db.get_field(NS, Namespace, "x", "/name").await.unwrap(),
         Some(json!("Ada L."))
     );
 }
@@ -416,7 +448,7 @@ async fn list_sorts_by_fields() {
 #[tokio::test]
 async fn list_filters_by_field() {
     let db = db_with_people().await;
-    db.create(NS, "n1", None, json!({"text": "not a person"}))
+    db.create(NS, Namespace, "n1", None, json!({"text": "not a person"}))
         .await
         .unwrap();
 
@@ -480,10 +512,10 @@ async fn list_filters_by_field() {
 #[tokio::test]
 async fn list_filters_booleans() {
     let db = db().await;
-    db.create(NS, "a", None, json!({"done": true}))
+    db.create(NS, Namespace, "a", None, json!({"done": true}))
         .await
         .unwrap();
-    db.create(NS, "b", None, json!({"done": false}))
+    db.create(NS, Namespace, "b", None, json!({"done": false}))
         .await
         .unwrap();
     let page = db
@@ -515,7 +547,7 @@ async fn db_with_notes() -> LocalDocManager {
         ("n4", "Ideas", "a bread-themed app? Bread bread bread", true),
     ] {
         db.create(
-            NS, id,
+            NS, Namespace, id,
             Some("note"),
             json!({"title": title, "body": body, "pinned": pinned, "meta": {"tags": [title.to_lowercase()]}}),
         )
@@ -599,7 +631,7 @@ async fn search_combines_with_filters_sorting_and_paging() {
 #[tokio::test]
 async fn search_index_follows_updates_and_deletes() {
     let db = db_with_notes().await;
-    db.set_field(NS, "n1", "/body", json!("apples and pears"))
+    db.set_field(NS, Namespace, "n1", "/body", json!("apples and pears"))
         .await
         .unwrap();
     let page = db.search(NS, "bread", &ListQuery::new()).await.unwrap();
@@ -607,7 +639,7 @@ async fn search_index_follows_updates_and_deletes() {
     let page = db.search(NS, "pears", &ListQuery::new()).await.unwrap();
     assert_eq!(ids(&page.items, |h| &h.document.name), ["n1"]);
 
-    db.delete(NS, "n1").await.unwrap();
+    db.delete(NS, Namespace, "n1").await.unwrap();
     assert_eq!(
         db.search(NS, "pears", &ListQuery::new())
             .await
@@ -616,7 +648,7 @@ async fn search_index_follows_updates_and_deletes() {
         0
     );
 
-    db.merge_upsert(NS, "n9", None, json!({"title": "pears again"}))
+    db.merge_upsert(NS, Namespace, "n9", None, json!({"title": "pears again"}))
         .await
         .unwrap();
     assert_eq!(
@@ -637,17 +669,17 @@ async fn data_persists_across_reopen() {
     {
         let db = LocalDocManager::open(&path).await.unwrap();
         db.put_schema("person", person_schema()).await.unwrap();
-        db.create(NS, "p", Some("person"), json!({"name": "Ada"}))
+        db.create(NS, Namespace, "p", Some("person"), json!({"name": "Ada"}))
             .await
             .unwrap();
     }
     let db = LocalDocManager::open(&path).await.unwrap();
     assert_eq!(
-        db.get_field(NS, "p", "/name").await.unwrap(),
+        db.get_field(NS, Namespace, "p", "/name").await.unwrap(),
         Some(json!("Ada"))
     );
     assert!(matches!(
-        db.set_field(NS, "p", "/age", json!(-5)).await,
+        db.set_field(NS, Namespace, "p", "/age", json!(-5)).await,
         Err(Error::Validation(_))
     ));
     assert_eq!(
@@ -659,15 +691,17 @@ async fn data_persists_across_reopen() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn concurrent_field_updates_are_not_lost() {
     let db = std::sync::Arc::new(db().await);
-    db.create(NS, "c", None, json!({})).await.unwrap();
+    db.create(NS, Namespace, "c", None, json!({}))
+        .await
+        .unwrap();
     let tasks: Vec<_> = (0..50)
         .map(|i| {
             let db = db.clone();
             tokio::spawn(async move {
-                db.set_field(NS, "c", &format!("/k{i}"), json!(i))
+                db.set_field(NS, Namespace, "c", &format!("/k{i}"), json!(i))
                     .await
                     .unwrap();
-                db.merge_upsert(NS, "c", None, json!({ format!("m{i}"): i }))
+                db.merge_upsert(NS, Namespace, "c", None, json!({ format!("m{i}"): i }))
                     .await
                     .unwrap();
             })
@@ -676,7 +710,7 @@ async fn concurrent_field_updates_are_not_lost() {
     for t in tasks {
         t.await.unwrap();
     }
-    let contents = db.get_contents(NS, "c").await.unwrap().unwrap();
+    let contents = db.get_contents(NS, Namespace, "c").await.unwrap().unwrap();
     assert_eq!(contents.as_object().unwrap().len(), 100);
 }
 
@@ -701,13 +735,19 @@ fn hit_keys(page: &Page<SearchHit>) -> Vec<String> {
 /// ordinary namespaces and the global one.
 async fn db_with_namespaces() -> LocalDocManager {
     let db = db().await;
-    for (i, ns) in ["home", "work", GLOBAL_NAMESPACE].into_iter().enumerate() {
-        for name in ["shared", &format!("only-{ns}")] {
+    let places = [
+        ("home", "home", Namespace),
+        ("work", "work", Namespace),
+        ("global", "home", Global),
+    ];
+    for (i, (label, ns, scope)) in places.into_iter().enumerate() {
+        for name in ["shared", &format!("only-{label}")] {
             db.create(
                 ns,
+                scope,
                 name,
                 None,
-                json!({"text": format!("note from {ns}"), "n": i}),
+                json!({"text": format!("note from {label}"), "n": i}),
             )
             .await
             .unwrap();
@@ -719,30 +759,30 @@ async fn db_with_namespaces() -> LocalDocManager {
 #[tokio::test]
 async fn the_same_name_in_two_namespaces_is_two_documents() {
     let db = db_with_namespaces().await;
-    let d = db.get("home", "shared").await.unwrap().unwrap();
+    let d = db.get("home", Namespace, "shared").await.unwrap().unwrap();
     assert_eq!((d.namespace.as_str(), d.name.as_str()), ("home", "shared"));
 
-    db.set_field("home", "shared", "/n", json!(10))
+    db.set_field("home", Namespace, "shared", "/n", json!(10))
         .await
         .unwrap();
-    db.merge_upsert("home", "shared", None, json!({"extra": true}))
+    db.merge_upsert("home", Namespace, "shared", None, json!({"extra": true}))
         .await
         .unwrap();
-    assert!(db.delete("work", "shared").await.unwrap());
+    assert!(db.delete("work", Namespace, "shared").await.unwrap());
 
     assert_eq!(
-        db.get_contents("home", "shared").await.unwrap(),
+        db.get_contents("home", Namespace, "shared").await.unwrap(),
         Some(json!({"text": "note from home", "n": 10, "extra": true}))
     );
     assert_eq!(
-        db.get_contents(GLOBAL_NAMESPACE, "shared").await.unwrap(),
+        db.get_contents("home", Global, "shared").await.unwrap(),
         Some(json!({"text": "note from global", "n": 2}))
     );
-    assert!(!db.exists("work", "shared").await.unwrap());
+    assert!(!db.exists("work", Namespace, "shared").await.unwrap());
 }
 
 #[tokio::test]
-async fn list_returns_the_namespace_and_global_only() {
+async fn list_covers_the_namespace_and_global_by_default() {
     let db = db_with_namespaces().await;
     let all = ListQuery::new();
     let page = db.list("home", &all).await.unwrap();
@@ -761,14 +801,10 @@ async fn list_returns_the_namespace_and_global_only() {
         keys(&db.list("empty", &all).await.unwrap()),
         ["global/only-global", "global/shared"]
     );
-    // The global namespace sees only itself, each document once.
-    let page = db.list(GLOBAL_NAMESPACE, &all).await.unwrap();
-    assert_eq!(page.total, 2);
-    assert_eq!(keys(&page), ["global/only-global", "global/shared"]);
 }
 
 #[tokio::test]
-async fn search_returns_the_namespace_and_global_only() {
+async fn search_covers_the_namespace_and_global_by_default() {
     let db = db_with_namespaces().await;
     let by_key = ListQuery::new()
         .sort(Sort::asc(SortKey::Namespace))
@@ -786,10 +822,88 @@ async fn search_returns_the_namespace_and_global_only() {
     );
     // Text that exists only in another namespace is not found.
     assert_eq!(db.search("work", "home", &by_key).await.unwrap().total, 0);
+}
+
+#[tokio::test]
+async fn list_and_search_can_cover_one_scope() {
+    let db = db_with_namespaces().await;
+    for (scope, expected) in [
+        (ListScope::Namespace, ["work/only-work", "work/shared"]),
+        (ListScope::Global, ["global/only-global", "global/shared"]),
+    ] {
+        let q = ListQuery::new().scope(scope).sort(Sort::asc(SortKey::Name));
+        let page = db.list("work", &q).await.unwrap();
+        assert_eq!(
+            (page.total, keys(&page)),
+            (2, expected.map(String::from).to_vec())
+        );
+        let page = db.search("work", "note", &q).await.unwrap();
+        assert_eq!(
+            (page.total, hit_keys(&page)),
+            (2, expected.map(String::from).to_vec())
+        );
+    }
+}
+
+#[tokio::test]
+async fn every_operation_can_act_on_the_global_scope() {
+    let db = db().await;
+    db.put_schema("any", json!({"type": "object"}))
+        .await
+        .unwrap();
+    // A document of the same name in the caller's namespace stays as it is.
+    let own = db
+        .create("home", Namespace, "d", None, json!({"own": true}))
+        .await
+        .unwrap();
+
+    let d = db
+        .create("home", Global, "d", Some("any"), json!({"a": 1}))
+        .await
+        .unwrap();
+    assert_eq!(d.namespace, GLOBAL_NAMESPACE);
+    let generated = db.create_in("home", Global, None, json!({})).await.unwrap();
+    assert_eq!(generated.namespace, GLOBAL_NAMESPACE);
+
+    // Every caller reaches the same global document.
+    assert_eq!(db.get("work", Global, "d").await.unwrap(), Some(d));
+    db.set_contents("work", Global, "d", json!({"b": 1}))
+        .await
+        .unwrap();
+    db.set_field("work", Global, "d", "/c", json!(2))
+        .await
+        .unwrap();
+    db.merge_upsert("work", Global, "d", None, json!({"e": 3}))
+        .await
+        .unwrap();
+    db.remove_field("work", Global, "d", "/b").await.unwrap();
     assert_eq!(
-        hit_keys(&db.search(GLOBAL_NAMESPACE, "note", &by_key).await.unwrap()),
-        ["global/only-global", "global/shared"]
+        db.get_contents("home", Global, "d").await.unwrap(),
+        Some(json!({"c": 2, "e": 3}))
     );
+    assert_eq!(
+        db.get_field("home", Global, "d", "/c").await.unwrap(),
+        Some(json!(2))
+    );
+    db.verify("home", Global, "d").await.unwrap();
+    assert!(db.exists("home", Global, "d").await.unwrap());
+    assert!(db.delete("home", Global, "d").await.unwrap());
+    assert!(!db.exists("home", Global, "d").await.unwrap());
+
+    assert_eq!(db.get("home", Namespace, "d").await.unwrap(), Some(own));
+}
+
+#[test]
+fn scopes_have_defaults_and_plain_names_in_json() {
+    let q: ListQuery = serde_json::from_value(json!({})).unwrap();
+    assert_eq!(q.scope, ListScope::Both);
+    let q: ListQuery = serde_json::from_value(json!({"scope": "namespace"})).unwrap();
+    assert_eq!(q.scope, ListScope::Namespace);
+    assert_eq!(
+        serde_json::from_value::<Scope>(json!("global")).unwrap(),
+        Global
+    );
+    assert_eq!(Scope::default(), Namespace);
 }
 
 #[tokio::test]
@@ -816,11 +930,15 @@ async fn filters_and_paging_stay_inside_the_namespace() {
 #[tokio::test]
 async fn get_does_not_fall_back_to_global() {
     let db = db_with_namespaces().await;
-    assert_eq!(db.get("home", "only-global").await.unwrap(), None);
-    assert!(!db.exists("home", "only-global").await.unwrap());
-    assert!(!db.delete("home", "only-global").await.unwrap());
+    assert_eq!(
+        db.get("home", Namespace, "only-global").await.unwrap(),
+        None
+    );
+    assert!(!db.exists("home", Namespace, "only-global").await.unwrap());
+    assert!(!db.delete("home", Namespace, "only-global").await.unwrap());
     assert!(matches!(
-        db.set_contents("home", "only-global", json!({})).await,
+        db.set_contents("home", Namespace, "only-global", json!({}))
+            .await,
         Err(Error::NotFound(_))
     ));
 }
@@ -830,7 +948,7 @@ async fn namespaces_are_matched_exactly() {
     let db = db().await;
     // `_` is a wildcard in LIKE, and case matters.
     for ns in ["a_b", "axb", "A_B", "a_b_c", "Global"] {
-        db.create(ns, "d", None, json!({"text": "hello"}))
+        db.create(ns, Namespace, "d", None, json!({"text": "hello"}))
             .await
             .unwrap();
     }
@@ -846,31 +964,39 @@ async fn namespaces_are_matched_exactly() {
 async fn invalid_names_are_rejected_everywhere() {
     let db = db().await;
     let q = ListQuery::new();
-    for bad in ["", "a b", "a::b", "a.b", "a/b", "é", "a%"] {
-        for (ns, name) in [(bad, "ok"), ("ok", bad)] {
+    for bad in ["", "a b", "a::b", "a.b", "a/b", "é", "a%", GLOBAL_NAMESPACE] {
+        for (ns, scope, name) in [
+            (bad, Namespace, "ok"),
+            (bad, Global, "ok"),
+            ("ok", Namespace, bad),
+            ("ok", Global, bad),
+        ] {
+            if name == GLOBAL_NAMESPACE {
+                continue; // reserved as a namespace, fine as a name
+            }
             macro_rules! rejected {
                 ($call:expr) => {
                     assert!(
                         matches!($call.await, Err(Error::InvalidName(_))),
-                        "{ns:?} {name:?}: {}",
+                        "{ns:?} {scope:?} {name:?}: {}",
                         stringify!($call)
                     )
                 };
             }
-            rejected!(db.create(ns, name, None, json!({})));
-            rejected!(db.get(ns, name));
-            rejected!(db.get_contents(ns, name));
-            rejected!(db.set_contents(ns, name, json!({})));
-            rejected!(db.get_field(ns, name, "/a"));
-            rejected!(db.set_field(ns, name, "/a", json!(1)));
-            rejected!(db.remove_field(ns, name, "/a"));
-            rejected!(db.merge_upsert(ns, name, None, json!({})));
-            rejected!(db.exists(ns, name));
-            rejected!(db.delete(ns, name));
-            rejected!(db.verify(ns, name));
+            rejected!(db.create(ns, scope, name, None, json!({})));
+            rejected!(db.get(ns, scope, name));
+            rejected!(db.get_contents(ns, scope, name));
+            rejected!(db.set_contents(ns, scope, name, json!({})));
+            rejected!(db.get_field(ns, scope, name, "/a"));
+            rejected!(db.set_field(ns, scope, name, "/a", json!(1)));
+            rejected!(db.remove_field(ns, scope, name, "/a"));
+            rejected!(db.merge_upsert(ns, scope, name, None, json!({})));
+            rejected!(db.exists(ns, scope, name));
+            rejected!(db.delete(ns, scope, name));
+            rejected!(db.verify(ns, scope, name));
         }
         assert!(matches!(
-            db.create_in(bad, None, json!({})).await,
+            db.create_in(bad, Namespace, None, json!({})).await,
             Err(Error::InvalidName(_))
         ));
         assert!(matches!(db.list(bad, &q).await, Err(Error::InvalidName(_))));

@@ -2,8 +2,12 @@
 
 use crate::{Error, Result};
 
-/// The reserved namespace whose documents every caller sees: listing or
-/// searching any namespace also returns the documents in this one.
+/// The reserved namespace of documents shared by all callers. It cannot be
+/// passed as a caller's namespace; it is reached with [`Scope::Global`] and
+/// [`ListScope`].
+///
+/// [`Scope::Global`]: crate::Scope::Global
+/// [`ListScope`]: crate::ListScope
 pub const GLOBAL_NAMESPACE: &str = "global";
 
 /// Check a document name: one or more ASCII letters, digits, `-` or `_`.
@@ -11,9 +15,14 @@ pub fn validate_name(name: &str) -> Result<()> {
     validate(name, "document name")
 }
 
-/// Check a namespace, which follows the same rules as a document name.
-/// [`GLOBAL_NAMESPACE`] is valid: it is how shared documents are addressed.
+/// Check a caller's namespace. It follows the same rules as a document name,
+/// and may not be the reserved [`GLOBAL_NAMESPACE`].
 pub fn validate_namespace(namespace: &str) -> Result<()> {
+    if namespace == GLOBAL_NAMESPACE {
+        return Err(Error::InvalidName(format!(
+            "namespace `{GLOBAL_NAMESPACE}` is reserved; use the global scope instead"
+        )));
+    }
     validate(namespace, "namespace")
 }
 
@@ -38,18 +47,19 @@ mod tests {
 
     #[test]
     fn accepts_letters_digits_hyphens_and_underscores() {
-        for good in [
-            "a",
-            "Notes",
-            "2026-12-24",
-            "send_mail",
-            "-",
-            "_x",
-            GLOBAL_NAMESPACE,
-        ] {
+        for good in ["a", "Notes", "2026-12-24", "send_mail", "-", "_x"] {
             validate_name(good).unwrap();
             validate_namespace(good).unwrap();
         }
+    }
+
+    #[test]
+    fn global_is_reserved_as_a_namespace_only() {
+        assert!(matches!(
+            validate_namespace(GLOBAL_NAMESPACE),
+            Err(Error::InvalidName(_))
+        ));
+        validate_name(GLOBAL_NAMESPACE).unwrap();
     }
 
     #[test]

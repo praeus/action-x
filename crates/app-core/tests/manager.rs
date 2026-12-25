@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use app_core::{
     docs::LocalDocManager, llm::UnavailableLLM, transcription::UnavailableTranscriber, AudioClip,
-    Error, GenerateOptions, ListQuery, LocalManager, Manager, ManagerConfig, ModelStatus,
+    Error, GenerateOptions, ListQuery, LocalManager, Manager, ManagerConfig, ModelStatus, Scope,
 };
 use serde_json::json;
 
@@ -36,11 +36,11 @@ async fn documents_work_through_the_manager() {
         .await
         .unwrap();
     let todo = docs
-        .create_in("todos", Some("todo"), json!({"title": "write tests", "done": false}))
+        .create_in("todos", Scope::Namespace, Some("todo"), json!({"title": "write tests", "done": false}))
         .await
         .unwrap();
-    docs.set_field("todos", &todo.name, "/done", json!(true)).await.unwrap();
-    assert!(docs.exists("todos", &todo.name).await.unwrap());
+    docs.set_field("todos", Scope::Namespace, &todo.name, "/done", json!(true)).await.unwrap();
+    assert!(docs.exists("todos", Scope::Namespace, &todo.name).await.unwrap());
     let hits = docs.search("todos", "tests", &ListQuery::new()).await.unwrap();
     assert_eq!(hits.items[0].document.contents["done"], json!(true));
 }
@@ -80,7 +80,7 @@ async fn parts_can_be_swapped() {
         Arc::new(UnavailableLLM("remote LLM offline".into())),
         Arc::new(UnavailableTranscriber("remote ASR offline".into())),
     );
-    assert!(!manager.docs().exists("ns", "x").await.unwrap());
+    assert!(!manager.docs().exists("ns", Scope::Namespace, "x").await.unwrap());
     match manager.llm().wait_ready().await {
         Err(Error::ModelUnavailable(msg)) => assert_eq!(msg, "remote LLM offline"),
         other => panic!("{other:?}"),
@@ -133,7 +133,7 @@ fn all_services_start_and_answer() {
 
         // Store the LLM's answer and find it again.
         let docs = manager.docs();
-        docs.create("notes", "answer", None, json!({"text": answer}))
+        docs.create("notes", Scope::Namespace, "answer", None, json!({"text": answer}))
             .await
             .unwrap();
         assert_eq!(docs.search("notes", "yes", &ListQuery::new()).await.unwrap().total, 1);

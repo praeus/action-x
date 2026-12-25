@@ -51,11 +51,20 @@ optional `schema`, JSON `contents`, timestamps). A document with a schema is
 validated on every write, and a write that fails validation changes nothing.
 
 **Namespaces** segment which documents a caller sees. Every document lives in
-one namespace and is addressed by namespace and name; the same name can be used
-in several namespaces. `list` and `search` take a namespace and return only its
-documents and those in the reserved `global` namespace. Every other method acts
-on exactly the namespace it is given, with no fallback to `global`; to write a
-shared document, pass `global` as the namespace.
+one namespace, and the same name can be used in several. Documents shared by all
+callers live in the reserved `global` namespace.
+
+Document operations take the caller's namespace, which may not be `global`, and
+a scope that says where to act:
+
+- Operations on one document take a `Scope`: `namespace` or `global`. There is
+  no fallback from one to the other.
+- `list` and `search` take a `ListScope` in their `ListQuery`: `namespace`,
+  `global` or `both` (the default). With `both`, a name used in both places
+  gives two results.
+
+The namespace is trusted: DocManager does not check who is calling. The UI may
+use any namespace; actions, to be added later, will be limited to their own.
 
 Namespaces and names may contain only ASCII letters, digits, hyphens and
 underscores, and are case-sensitive. Schemas are shared by all namespaces.
@@ -66,7 +75,7 @@ underscores, and are case-sensitive. Schemas are shared by all namespaces.
 | Contents | `create`, `create_in` (generated name), `get`, `get_contents`, `set_contents`, `exists`, `delete` |
 | Fields | `get_field`, `set_field` (creates missing objects; `-` appends to arrays), `remove_field` |
 | Upsert | `merge_upsert`: create, or apply a JSON Merge Patch (RFC 7396) |
-| Queries | `list` and `search`, both with a namespace and a `ListQuery`: schema, field filters (`eq`, `ne`, `lt`, `lte`, `gt`, `gte`, `contains`, `starts_with`, `exists`), multi-key sort, offset/limit paging with a total count |
+| Queries | `list` and `search`, both with a namespace and a `ListQuery`: scope, schema, field filters (`eq`, `ne`, `lt`, `lte`, `gt`, `gte`, `contains`, `starts_with`, `exists`), multi-key sort, offset/limit paging with a total count |
 
 Field paths are JSON Pointers (`/address/city`, `/tags/0`) or the dotted
 shorthand (`address.city`). `search` uses an FTS5 index over every string in
@@ -104,7 +113,9 @@ Models are stored under `<app data dir>/models`.
 remove_field/merge_upsert/exists/delete/verify/list/search`, `llm_status`,
 `llm_prompt`, `llm_prompt_stream` (streams `{event: "token" | "done" |
 "error"}` over a `Channel`), `transcription_status`, `transcribe` (samples +
-sample rate), `transcribe_wav`. Errors are `{kind, message, details}`.
+sample rate), `transcribe_wav`. The `doc_*` commands
+take a `namespace` and an optional `scope` (default `namespace`); `doc_list` and
+`doc_search` take the scope in `query`. Errors are `{kind, message, details}`.
 
 ```js
 const { invoke, Channel } = window.__TAURI__.core;

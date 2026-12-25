@@ -4,7 +4,8 @@
 //! { namespace, name, path })`); errors are `{ kind, message, details }` objects.
 
 use app_core::{
-    AudioClip, Document, GenerateOptions, ListQuery, ModelStatus, Page, SearchHit, Transcript,
+    AudioClip, Document, GenerateOptions, ListQuery, ModelStatus, Page, Scope, SearchHit,
+    Transcript,
 };
 use futures::StreamExt;
 use serde::Serialize;
@@ -39,21 +40,30 @@ pub async fn schema_list(state: State<'_, AppState>) -> Result<Vec<String>> {
 }
 
 // ----- documents ----------------------------------------------------------
+//
+// `namespace` is the one to act for. `scope` is "namespace" (the default) or
+// "global", to act on the shared documents instead. `doc_list` and `doc_search`
+// take theirs in the query: "namespace", "global" or "both" (the default).
 
 /// Create a document. With no `name`, one is generated.
 #[tauri::command]
 pub async fn doc_create(
     state: State<'_, AppState>,
     namespace: String,
+    scope: Option<Scope>,
     name: Option<String>,
     schema: Option<String>,
     contents: Value,
 ) -> Result<Document> {
     let docs = state.0.docs();
+    let scope = scope.unwrap_or_default();
     let schema = schema.as_deref();
     match name {
-        Some(name) => docs.create(&namespace, &name, schema, contents).await,
-        None => docs.create_in(&namespace, schema, contents).await,
+        Some(name) => {
+            docs.create(&namespace, scope, &name, schema, contents)
+                .await
+        }
+        None => docs.create_in(&namespace, scope, schema, contents).await,
     }
 }
 
@@ -61,22 +71,28 @@ pub async fn doc_create(
 pub async fn doc_get(
     state: State<'_, AppState>,
     namespace: String,
+    scope: Option<Scope>,
     name: String,
 ) -> Result<Option<Document>> {
-    state.0.docs().get(&namespace, &name).await
+    state
+        .0
+        .docs()
+        .get(&namespace, scope.unwrap_or_default(), &name)
+        .await
 }
 
 #[tauri::command]
 pub async fn doc_set(
     state: State<'_, AppState>,
     namespace: String,
+    scope: Option<Scope>,
     name: String,
     contents: Value,
 ) -> Result<Document> {
     state
         .0
         .docs()
-        .set_contents(&namespace, &name, contents)
+        .set_contents(&namespace, scope.unwrap_or_default(), &name, contents)
         .await
 }
 
@@ -84,16 +100,22 @@ pub async fn doc_set(
 pub async fn doc_get_field(
     state: State<'_, AppState>,
     namespace: String,
+    scope: Option<Scope>,
     name: String,
     path: String,
 ) -> Result<Option<Value>> {
-    state.0.docs().get_field(&namespace, &name, &path).await
+    state
+        .0
+        .docs()
+        .get_field(&namespace, scope.unwrap_or_default(), &name, &path)
+        .await
 }
 
 #[tauri::command]
 pub async fn doc_set_field(
     state: State<'_, AppState>,
     namespace: String,
+    scope: Option<Scope>,
     name: String,
     path: String,
     value: Value,
@@ -101,7 +123,7 @@ pub async fn doc_set_field(
     state
         .0
         .docs()
-        .set_field(&namespace, &name, &path, value)
+        .set_field(&namespace, scope.unwrap_or_default(), &name, &path, value)
         .await
 }
 
@@ -109,16 +131,22 @@ pub async fn doc_set_field(
 pub async fn doc_remove_field(
     state: State<'_, AppState>,
     namespace: String,
+    scope: Option<Scope>,
     name: String,
     path: String,
 ) -> Result<Document> {
-    state.0.docs().remove_field(&namespace, &name, &path).await
+    state
+        .0
+        .docs()
+        .remove_field(&namespace, scope.unwrap_or_default(), &name, &path)
+        .await
 }
 
 #[tauri::command]
 pub async fn doc_merge_upsert(
     state: State<'_, AppState>,
     namespace: String,
+    scope: Option<Scope>,
     name: String,
     schema: Option<String>,
     patch: Value,
@@ -126,7 +154,13 @@ pub async fn doc_merge_upsert(
     state
         .0
         .docs()
-        .merge_upsert(&namespace, &name, schema.as_deref(), patch)
+        .merge_upsert(
+            &namespace,
+            scope.unwrap_or_default(),
+            &name,
+            schema.as_deref(),
+            patch,
+        )
         .await
 }
 
@@ -134,23 +168,42 @@ pub async fn doc_merge_upsert(
 pub async fn doc_exists(
     state: State<'_, AppState>,
     namespace: String,
+    scope: Option<Scope>,
     name: String,
 ) -> Result<bool> {
-    state.0.docs().exists(&namespace, &name).await
+    state
+        .0
+        .docs()
+        .exists(&namespace, scope.unwrap_or_default(), &name)
+        .await
 }
 
 #[tauri::command]
 pub async fn doc_delete(
     state: State<'_, AppState>,
     namespace: String,
+    scope: Option<Scope>,
     name: String,
 ) -> Result<bool> {
-    state.0.docs().delete(&namespace, &name).await
+    state
+        .0
+        .docs()
+        .delete(&namespace, scope.unwrap_or_default(), &name)
+        .await
 }
 
 #[tauri::command]
-pub async fn doc_verify(state: State<'_, AppState>, namespace: String, name: String) -> Result<()> {
-    state.0.docs().verify(&namespace, &name).await
+pub async fn doc_verify(
+    state: State<'_, AppState>,
+    namespace: String,
+    scope: Option<Scope>,
+    name: String,
+) -> Result<()> {
+    state
+        .0
+        .docs()
+        .verify(&namespace, scope.unwrap_or_default(), &name)
+        .await
 }
 
 #[tauri::command]

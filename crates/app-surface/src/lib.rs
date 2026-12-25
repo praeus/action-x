@@ -22,8 +22,8 @@ pub mod status;
 pub mod transcription;
 
 pub use docs::{
-    DocManager, Document, FieldFilter, FilterOp, ListQuery, Page, SearchHit, Sort, SortDirection,
-    SortKey,
+    DocManager, Document, FieldFilter, FilterOp, ListQuery, ListScope, Page, Scope,
+    SearchHit, Sort, SortDirection, SortKey,
 };
 pub use error::{Error, Result};
 pub use llm::{GenerateOptions, LLMManager, TokenStream, UnavailableLLM};
