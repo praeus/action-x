@@ -15,7 +15,7 @@ use super::wasm::{PluginFolder, Runtime, Staging, WasmPlugin};
 #[cfg(feature = "wasm")]
 use super::DEFAULT_TIMEOUT_SECONDS;
 use super::{
-    ActionRunner, AllowedActions, ExecContext, Plugin, PluginInfo, PluginManager, PluginSettings,
+    ActionRunner, ExecContext, Plugin, PluginInfo, PluginManager, PluginSettings,
 };
 use crate::name::validate_namespace;
 use crate::schema::{compile, validate_with};
@@ -254,12 +254,12 @@ impl Inner {
             .any(|loaded| loaded.eq_ignore_ascii_case(name))
     }
 
-    /// Run an action for a caller that has been found to be allowed to. `visible`
-    /// is what that caller may see, and `depth` counts this action.
+    /// Run an action for a caller that has been found to be allowed to.
+    /// `caller_settings` are `None` for the UI, and `depth` counts this action.
     async fn run(
         self: &Arc<Self>,
         caller: &str,
-        visible: Option<AllowedActions>,
+        caller_settings: Option<Arc<PluginSettings>>,
         plugin: &str,
         action: &str,
         input: Value,
@@ -288,7 +288,7 @@ impl Inner {
             settings: loaded.settings.clone(),
             depth,
         };
-        let ctx = ExecContext::new(caller, visible, config, Arc::new(runner));
+        let ctx = ExecContext::new(caller, caller_settings, config, Arc::new(runner));
         let running = loaded.plugin.exec(&ctx, action, input);
         let output = match loaded.settings.timeout_seconds {
             Some(seconds) => tokio::time::timeout(Duration::from_secs(seconds.get()), running)
@@ -347,7 +347,7 @@ impl ActionRunner for Runner {
         self.inner
             .run(
                 &self.plugin,
-                Some(allowed.clone()),
+                Some(self.settings.clone()),
                 plugin,
                 action,
                 input,

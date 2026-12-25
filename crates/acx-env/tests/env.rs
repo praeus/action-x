@@ -1,86 +1,116 @@
+use std::path::Path;
 use std::sync::Arc;
 
-use acx_env::EnvPlugin;
+use acx_env::{EnvPlugin, EnvStore, ENV_FILE};
 use acx_testing::Harness;
-use app_core::{
-    plugins::DocPlugin, DocManager, LocalDocManager, PluginManager, PluginSettings, Scope,
-};
 use serde_json::{json, Value};
 
-async fn start() -> (Arc<dyn DocManager>, Harness) {
-    let docs: Arc<dyn DocManager> = Arc::new(LocalDocManager::open_in_memory().await.unwrap());
-    let env = Harness::new(EnvPlugin::new(docs.clone())).await;
-    (docs, env)
+/// As after a start of the app with this data folder.
+async fn start(dir: &Path) -> Harness {
+    let store = EnvStore::new(dir.join("data").join(ENV_FILE));
+    Harness::new(EnvPlugin::new(Arc::new(store))).await
+}
+
+async fn list(env: &Harness, plugin: &str) -> Value {
+    env.run(plugin, "list", json!({})).await.unwrap()
 }
 
 #[tokio::test]
 async fn sets_lists_and_deletes_variables() {
-    let (_, env) = start().await;
+    let dir = tempfile::tempdir().unwrap();
+    let env = start(dir.path()).await;
     let run = |action, input| env.run("gmail", action, input);
-    assert_eq!(
-        run("get", json!({"name": "HOST"})).await.unwrap(),
-        Value::Null
-    );
+    let host = json!({"name": "HOST"});
+    assert_eq!(run("get", host.clone()).await.unwrap(), Value::Null);
     assert_eq!(run("list", json!({})).await.unwrap(), json!({}));
-    assert_eq!(run("delete", json!({"name": "HOST"})).await.unwrap(), false);
+    assert_eq!(run("delete", host.clone()).await.unwrap(), false);
 
-    run("set", json!({"name": "HOST", "value": "a"}))
-        .await
-        .unwrap();
-    run("set", json!({"name": "HOST", "value": "b"}))
-        .await
-        .unwrap();
-    run("set", json!({"name": "-", "value": ""})).await.unwrap();
-    assert_eq!(run("get", json!({"name": "HOST"})).await.unwrap(), "b");
+    for value in ["a", "b"] {
+        let input = json!({"name": "HOST", "value": value});
+        run("set", input).await.unwrap();
+        assert_eq!(run("get", host.clone()).await.unwrap(), value);
+    }
+    let input = json!({"name": "-", "value": ""});
+    run("set", input).await.unwrap();
+    assert_eq!(list(&env, "gmail").await, json!({"HOST": "b", "-": ""}));
+
+    assert_eq!(run("delete", host).await.unwrap(), true);
+    assert_eq!(list(&env, "gmail").await, json!({"-": ""}));
+    let bad = json!({"name": "a/b", "value": ""});
+    assert_eq!(run("set", bad).await.unwrap_err().kind(), "invalid_name");
+}
+
+#[tokio::test]
+async fn only_persistent_variables_survive_a_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let env = start(dir.path()).await;
+    let set = |name, value, persist| {
+        let input = json!({"name": name, "value": value, "persist": persist});
+        env.run("gmail", "set", input)
+    };
+    set("SESSION", "1", false).await.unwrap();
+    assert!(!dir.path().join("data").exists());
+    set("HOST", "saved", true).await.unwrap();
+    set("PORT", "80", true).await.unwrap();
+    // Overrides the saved value for now.
+    set("HOST", "temporary", false).await.unwrap();
+    let now = json!({"SESSION": "1", "HOST": "temporary", "PORT": "80"});
+    assert_eq!(list(&env, "gmail").await, now);
+
+    let env = start(dir.path()).await;
+    let saved = json!({"HOST": "saved", "PORT": "80"});
+    assert_eq!(list(&env, "gmail").await, saved);
+
+    // Saving replaces an override, and deleting removes both.
+    for persist in [false, true] {
+        let input = json!({"name": "HOST", "value": "new", "persist": persist});
+        env.run("gmail", "set", input).await.unwrap();
+    }
+    let env = start(dir.path()).await;
+    let host = json!({"name": "HOST"});
+    assert_eq!(env.run("gmail", "get", host.clone()).await.unwrap(), "new");
+    let input = json!({"name": "HOST", "value": "temporary"});
+    env.run("gmail", "set", input).await.unwrap();
+    assert_eq!(env.run("gmail", "delete", host).await.unwrap(), true);
+    assert_eq!(list(&env, "gmail").await, json!({"PORT": "80"}));
     assert_eq!(
-        run("list", json!({})).await.unwrap(),
-        json!({"HOST": "b", "-": ""})
+        list(&start(dir.path()).await, "gmail").await,
+        json!({"PORT": "80"})
     );
-
-    assert_eq!(run("delete", json!({"name": "HOST"})).await.unwrap(), true);
-    assert_eq!(run("list", json!({})).await.unwrap(), json!({"-": ""}));
-    let error = run("set", json!({"name": "a/b", "value": ""}))
-        .await
-        .unwrap_err();
-    assert_eq!(error.kind(), "invalid_name");
 }
 
 #[tokio::test]
 async fn plugins_do_not_see_each_others_variables() {
-    let (docs, env) = start().await;
-    env.plugins
-        .load(Arc::new(DocPlugin::new(docs)), PluginSettings::default())
-        .await
-        .unwrap();
-    env.run("gmail", "set", json!({"name": "HOST", "value": "a"}))
-        .await
-        .unwrap();
-    assert_eq!(
-        env.run("calendar", "list", json!({})).await.unwrap(),
-        json!({})
-    );
+    let dir = tempfile::tempdir().unwrap();
+    let env = start(dir.path()).await;
+    for (name, persist) in [("A", false), ("B", true)] {
+        let input = json!({"name": name, "value": "x", "persist": persist});
+        env.run("gmail", "set", input).await.unwrap();
+        let target = json!({ "name": name });
+        assert_eq!(
+            env.run("calendar", "get", target.clone()).await.unwrap(),
+            Value::Null
+        );
+        assert_eq!(env.run("calendar", "delete", target).await.unwrap(), false);
+    }
+    assert_eq!(list(&env, "calendar").await, json!({}));
     assert_eq!(env.ui("list", json!({})).await.unwrap(), json!({}));
-    // Nor through the documents that hold them.
-    let found = env
-        .run_other("calendar", "docs", "list", json!({}))
-        .await
-        .unwrap();
-    assert_eq!(found["total"], 0, "{found}");
+    assert_eq!(list(&env, "gmail").await, json!({"A": "x", "B": "x"}));
 }
 
 #[tokio::test]
-async fn the_ui_can_edit_them_as_documents() {
-    let (docs, env) = start().await;
-    let set = |value: Value| docs.merge_upsert("env", Scope::Namespace, "gmail", None, value);
-    set(json!({"HOST": "a"})).await.unwrap();
-    assert_eq!(
-        env.run("gmail", "get", json!({"name": "HOST"}))
-            .await
-            .unwrap(),
-        "a"
-    );
+async fn the_file_can_be_edited_and_a_broken_one_is_not_overwritten() {
+    let dir = tempfile::tempdir().unwrap();
+    let env = start(dir.path()).await;
+    let file = dir.path().join("data").join(ENV_FILE);
+    std::fs::create_dir(dir.path().join("data")).unwrap();
+    std::fs::write(&file, "\u{feff}{\"gmail\": {\"HOST\": \"edited\"}}").unwrap();
+    assert_eq!(list(&env, "gmail").await, json!({"HOST": "edited"}));
 
-    set(json!({"PORT": 1})).await.unwrap();
-    let error = env.run("gmail", "list", json!({})).await.unwrap_err();
-    assert_eq!(error.kind(), "invalid_argument", "{error}");
+    let broken = r#"{"gmail": {"PORT": 1}}"#;
+    std::fs::write(&file, broken).unwrap();
+    let input = json!({"name": "HOST", "value": "a", "persist": true});
+    let error = env.run("gmail", "set", input).await.unwrap_err();
+    assert!(error.to_string().contains(ENV_FILE), "{error}");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), broken);
 }

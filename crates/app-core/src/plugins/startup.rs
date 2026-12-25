@@ -7,7 +7,7 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-use super::{AllowedActions, Plugin, PluginManager, PluginSettings};
+use super::{AllowedActions, AllowedHosts, Plugin, PluginManager, PluginSettings};
 use crate::config::read_json_if_exists;
 use crate::{Error, Result};
 
@@ -44,6 +44,8 @@ struct Entry {
     #[serde(default)]
     allowed_actions: AllowedActions,
     #[serde(default)]
+    allowed_hosts: AllowedHosts,
+    #[serde(default)]
     config: Map<String, Value>,
     #[serde(default)]
     timeout_seconds: Option<NonZeroU64>,
@@ -67,6 +69,7 @@ fn parse(entry: &Value) -> Result<(Source, PluginSettings)> {
     };
     let settings = PluginSettings {
         allowed_actions: entry.allowed_actions,
+        allowed_hosts: entry.allowed_hosts,
         config: entry.config,
         timeout_seconds: entry.timeout_seconds,
     };

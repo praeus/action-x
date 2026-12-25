@@ -35,7 +35,7 @@ async fn sends_queries_and_headers_and_returns_the_response() {
         "query": {"q": "a b&c"},
         "headers": {"X-Key": "k"}
     });
-    let response = http.run("gmail", "get", input).await.unwrap();
+    let response = http.ui("get", input).await.unwrap();
     assert_eq!(response["status"], 404);
     assert_eq!(response["headers"]["x-many"], json!(["1", "2"]));
     assert_eq!(response["body"], json!({"text": "héllo"}));
@@ -103,7 +103,10 @@ async fn cookies_are_not_kept_for_the_next_caller() {
         .respond_with(ResponseTemplate::new(200).append_header("Set-Cookie", "session=gmail"))
         .mount(&server)
         .await;
-    for caller in ["gmail", "calendar"] {
+    // With the same hosts they share a client.
+    let host = server.address().to_string();
+    for caller in ["one", "two"] {
+        http.add_caller(caller, &[&host]).await;
         http.run(caller, "get", json!({"url": server.uri()}))
             .await
             .unwrap();
@@ -166,4 +169,52 @@ async fn limits_time_and_size() {
     let http = Harness::with_settings(HttpPlugin::new().unwrap(), exact).await;
     let url = format!("{}/long", server.uri());
     http.ui("get", json!({ "url": url })).await.unwrap();
+}
+
+#[tokio::test]
+async fn plugins_reach_only_their_allowed_hosts() {
+    let (server, http) = start().await;
+    let other = MockServer::start().await;
+    let to = |url: String| ResponseTemplate::new(302).append_header("Location", url);
+    for (from, response) in [
+        ("/ok", ResponseTemplate::new(200)),
+        ("/here", to("/ok".into())),
+        ("/away", to(format!("{}/ok", other.uri()))),
+        ("/loop", to("/loop".into())),
+    ] {
+        let mock = Mock::given(path(from)).respond_with(response);
+        mock.mount(&server).await;
+    }
+    Mock::given(path("/ok"))
+        .respond_with(ResponseTemplate::new(200))
+        .expect(1) // Only the UI gets there.
+        .mount(&other)
+        .await;
+
+    let host = server.address().to_string();
+    http.add_caller("limited", &[&host]).await;
+    let get = |caller: &'static str, url: String| {
+        let http = &http;
+        async move { http.run(caller, "get", json!({ "url": url })).await }
+    };
+    for path in ["ok", "here"] {
+        let url = format!("{}/{path}", server.uri());
+        assert_eq!(get("limited", url.clone()).await.unwrap()["status"], 200);
+        // Allowed to run the action, but no hosts.
+        assert_eq!(get("gmail", url).await.unwrap_err().kind(), "not_allowed");
+    }
+    for url in [
+        format!("{}/away", server.uri()),
+        format!("{}/ok", other.uri()),
+    ] {
+        let error = get("limited", url).await.unwrap_err();
+        assert_eq!(error.kind(), "not_allowed", "{error}");
+    }
+    let error = get("limited", format!("{}/loop", server.uri()))
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("too many redirects"), "{error}");
+
+    let away = json!({"url": format!("{}/away", server.uri())});
+    assert_eq!(http.ui("get", away).await.unwrap()["status"], 200);
 }

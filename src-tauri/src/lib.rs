@@ -6,12 +6,16 @@ mod plugins;
 
 use std::sync::Arc;
 
+use acx_env::EnvStore;
 use acx_secrets::{KeyringStore, SecretStore};
 use app_core::{Folders, LocalManager, Manager, ManagerConfig};
 use tauri::Manager as _;
 
 /// Shared with every command.
 pub struct AppState(pub Arc<dyn Manager>);
+
+/// The variables of every plugin.
+pub struct Env(pub Arc<EnvStore>);
 
 /// The secrets of every plugin.
 pub struct Secrets(pub Arc<dyn SecretStore>);
@@ -29,15 +33,18 @@ pub fn run() {
         .setup(|app| {
             let app_dir = app.path().app_data_dir()?;
             tracing::info!("app data directory: {}", app_dir.display());
-            let config = ManagerConfig::in_folders(&Folders::init(app_dir, &plugins::STANDARD)?);
+            let folders = Folders::init(app_dir, &plugins::STANDARD)?;
+            let env = Arc::new(EnvStore::new(folders.data.join(acx_env::ENV_FILE)));
+            let config = ManagerConfig::in_folders(&folders);
             // Opens the database; the models download and load in the background.
             let secrets: Arc<dyn SecretStore> =
                 Arc::new(KeyringStore::new(app.config().identifier.clone()));
             let start = LocalManager::start_with(config, |manager| {
-                plugins::internal(manager, secrets.clone())
+                plugins::internal(manager, env.clone(), secrets.clone())
             });
             let manager = tauri::async_runtime::block_on(start)?;
             app.manage(AppState(Arc::new(manager)));
+            app.manage(Env(env));
             app.manage(Secrets(secrets));
             Ok(())
         })
@@ -64,6 +71,9 @@ pub fn run() {
             commands::plugin_list,
             commands::plugin_exec,
             commands::plugin_install,
+            commands::env_list,
+            commands::env_set,
+            commands::env_delete,
             commands::secret_set,
             commands::secret_exists,
             commands::secret_delete,

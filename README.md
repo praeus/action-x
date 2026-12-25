@@ -233,7 +233,12 @@ too, or they are downloaded again.
 {
   "plugins": [
     { "path": "hello", "allowed_actions": ["docs/create"], "config": { "greeting": "Hi" } },
-    { "path": "C:/dev/gmail", "allowed_actions": ["docs/*"], "timeout_seconds": 300 },
+    {
+      "path": "C:/dev/gmail",
+      "allowed_actions": ["docs/*", "http/*"],
+      "allowed_hosts": ["gmail.googleapis.com"],
+      "timeout_seconds": 300
+    },
     { "internal": "my_rust_plugin" }
   ]
 }
@@ -242,6 +247,10 @@ too, or they are downloaded again.
 - `path` is the folder of a WASM plugin. `internal` is the name of one compiled in
   and passed to `LocalManager::start_with`: see "Plugin crates". `docs` and `actions` load even when not
   listed.
+- `allowed_hosts` are those the plugin can reach with the `http` actions it is allowed,
+  also when redirected. `example.com` is that host alone, `*.example.com` those under it,
+  and `*` all, each on ports 80 and 443. `localhost:8080` allows another port. The default
+  is none. The UI is not limited.
 - `config` is merged into the config of each of the plugin's actions, and wins.
 - `timeout_seconds` limits each call, including the actions it runs. WASM plugins
   have 120 by default, and those in Rust no limit.
@@ -319,11 +328,12 @@ installations to list it. The app has these, all on by default:
 
 - **`http`** returns the status, headers and body of any response, errors such as
   404 included. It keeps no cookies. Its config sets `timeout_seconds` (30) and
-  `max_response_bytes` (10 MB). A plugin allowed to use it can reach any address,
-  the local network included.
-- **`env`** holds text values for each plugin. They are stored as documents in the
-  namespace `env`, one per plugin and named after it, so the UI edits them with the
-  `doc_*` commands. They are not the environment variables of the process.
+  `max_response_bytes` (10 MB). A plugin reaches only its
+  `allowed_hosts`; see "Folders and config files".
+- **`env`** holds virtual environment variables for each plugin. `set` keeps a value until
+  the app closes, or with `"persist": true` saves it to `env.json` in the data folder:
+  `{ "<plugin>": { "<name>": "<value>" } }`. An unsaved value overrides a saved one until
+  the app closes. The UI uses the `env_*` commands.
 - **`secrets`** uses the credential store of the OS, through the `keyring` crate:
   Credential Manager, Keychain, the Secret Service or the Android Keystore. Windows
   holds at most 2560 bytes per secret. Secrets cannot be listed.
@@ -341,10 +351,7 @@ A plugin from a folder cannot take the name of one compiled into the app, even o
 `plugins.json` does not list. Otherwise it could pose as `secrets` and be handed what
 others store.
 
-This has limits. Secrets go by the plugin's name, so a different plugin later installed
-under the same name would get them. Plugins written in Rust are part of the app and
-are trusted. Other programs of the same user may be able to read the credential
-store. A plugin that has read its own secret can pass it on.
+See [SECURITY.md](SECURITY.md) for the known gaps.
 
 ### LLMManager
 
@@ -374,7 +381,7 @@ Models are downloaded to the models folder and loaded from it: see
 `schema_put/get/delete/list`, `doc_create/get/set/get_field/set_field/
 remove_field/merge_upsert/exists/delete/verify/list/search`,
 `action_get/list/search`, `plugin_list`, `plugin_exec`, `plugin_install`,
-`secret_set/exists/delete`, `llm_status`,
+`env_list/set/delete`, `secret_set/exists/delete`, `llm_status`,
 `llm_prompt`, `llm_prompt_stream` (streams `{event: "token" | "done" |
 "error"}` over a `Channel`), `transcription_status`, `transcribe` (samples +
 sample rate), `transcribe_wav`. The `doc_*`

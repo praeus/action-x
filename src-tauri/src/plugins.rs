@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use acx_browser::{BrowserPlugin, UnavailableBrowser};
-use acx_env::EnvPlugin;
+use acx_env::{EnvPlugin, EnvStore};
 use acx_forms::{FormsPlugin, UnavailableForms};
 use acx_http::HttpPlugin;
 use acx_llm::LlmPlugin;
@@ -27,9 +27,13 @@ pub const STANDARD: [&str; 7] = [
 ];
 
 /// The plugins compiled into the app. Each loads only if `plugins.json` lists it.
-pub fn internal(manager: &dyn Manager, secrets: Arc<dyn SecretStore>) -> Vec<Arc<dyn Plugin>> {
+pub fn internal(
+    manager: &dyn Manager,
+    env: Arc<EnvStore>,
+    secrets: Arc<dyn SecretStore>,
+) -> Vec<Arc<dyn Plugin>> {
     let mut plugins: Vec<Arc<dyn Plugin>> = vec![
-        Arc::new(EnvPlugin::new(manager.docs())),
+        Arc::new(EnvPlugin::new(env)),
         Arc::new(SecretsPlugin::new(secrets)),
         Arc::new(LlmPlugin::new(manager.llm())),
         Arc::new(TranscriptionPlugin::new(manager.transcription())),

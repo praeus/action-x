@@ -5,13 +5,16 @@
 //! responses are not logged.
 
 use std::collections::BTreeMap;
+use std::fmt;
+use std::sync::Mutex;
 use std::time::Duration;
 
 use app_surface::plugins::parse_input;
-use app_surface::{Error, ExecContext, Plugin, PluginAction, PluginConfig, Result};
+use app_surface::{AllowedHosts, Error, ExecContext, Plugin, PluginAction, PluginConfig, Result};
 use async_trait::async_trait;
 use base64::prelude::{Engine as _, BASE64_STANDARD};
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue, CONTENT_TYPE};
+use reqwest::redirect::{Attempt, Policy};
 use reqwest::{Client, Method, Url};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -19,6 +22,8 @@ use serde_json::Value;
 
 /// When these actions were created: 2026-12-25 UTC, in Unix milliseconds.
 const CREATED_AT: i64 = 1_798_156_800_000;
+
+const MAX_REDIRECTS: usize = 10;
 
 /// The actions, and whether each takes a body.
 const METHODS: [(&str, Method, bool, &str); 6] = [
@@ -47,8 +52,13 @@ const METHODS: [(&str, Method, bool, &str); 6] = [
 
 /// Makes HTTP requests for other plugins. A response with an error status is a
 /// result like any other; getting none is an [`Error::Http`].
+///
+/// A plugin reaches only the hosts in its `allowed_hosts`, also when redirected.
+/// The UI reaches any.
 pub struct HttpPlugin {
-    client: Client,
+    /// One for each list of hosts, since redirects are checked by the client.
+    /// `None` is for the UI.
+    clients: Mutex<BTreeMap<Option<AllowedHosts>, Client>>,
 }
 
 /// The config of each action, which `plugins.json` can set.
@@ -133,24 +143,36 @@ impl HttpPlugin {
     pub const NAME: &'static str = "http";
 
     pub fn new() -> Result<Self> {
-        let client = Client::builder()
-            .user_agent(concat!("action-x/", env!("CARGO_PKG_VERSION")))
-            .build()
-            .map_err(http_error)?;
-        Ok(Self { client })
+        let ui = build_client(None)?;
+        Ok(Self {
+            clients: Mutex::new(BTreeMap::from([(None, ui)])),
+        })
+    }
+
+    fn client(&self, hosts: Option<&AllowedHosts>) -> Result<Client> {
+        let hosts = hosts.cloned();
+        let mut clients = self.clients.lock().unwrap();
+        if let Some(client) = clients.get(&hosts) {
+            return Ok(client.clone());
+        }
+        let client = build_client(hosts.clone())?;
+        clients.insert(hosts, client.clone());
+        Ok(client)
     }
 
     async fn send(
         &self,
+        hosts: Option<&AllowedHosts>,
         config: Config,
         method: Method,
         request: RequestWithBody,
     ) -> Result<Response> {
         let url = parse_url(&request.url, &request.query)?;
+        check_host(hosts, &url).map_err(|e| Error::NotAllowed(e.to_string()))?;
         let mut headers = parse_headers(&request.headers)?;
         let body = request.body.map(encode).transpose()?;
         let mut builder = self
-            .client
+            .client(hosts)?
             .request(method, url)
             .timeout(Duration::from_secs(config.timeout_seconds));
         if let Some((content_type, bytes)) = body {
@@ -189,6 +211,46 @@ impl HttpPlugin {
                 Err(e) => ResponseBody::Base64(BASE64_STANDARD.encode(e.as_bytes())),
             },
         })
+    }
+}
+
+fn build_client(hosts: Option<AllowedHosts>) -> Result<Client> {
+    let redirects = Policy::custom(move |attempt: Attempt| {
+        if attempt.previous().len() > MAX_REDIRECTS {
+            return attempt.error("too many redirects");
+        }
+        match check_host(hosts.as_ref(), attempt.url()) {
+            Ok(()) => attempt.follow(),
+            Err(e) => attempt.error(e),
+        }
+    });
+    Client::builder()
+        .user_agent(concat!("action-x/", env!("CARGO_PKG_VERSION")))
+        .redirect(redirects)
+        .build()
+        .map_err(http_error)
+}
+
+/// A host that the caller's `allowed_hosts` do not include.
+#[derive(Debug)]
+struct HostRefused(String);
+
+impl fmt::Display for HostRefused {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "the plugin's `allowed_hosts` do not include {}", self.0)
+    }
+}
+
+impl std::error::Error for HostRefused {}
+
+fn check_host(hosts: Option<&AllowedHosts>, url: &Url) -> Result<(), HostRefused> {
+    let Some(hosts) = hosts else { return Ok(()) };
+    // Both are there in any `http` or `https` URL.
+    let host = url.host_str().unwrap_or_default();
+    let port = url.port_or_known_default().unwrap_or_default();
+    match hosts.allows(host, port) {
+        true => Ok(()),
+        false => Err(HostRefused(format!("{host}:{port}"))),
     }
 }
 
@@ -246,6 +308,9 @@ fn http_error(error: reqwest::Error) -> Error {
     let mut message = error.to_string();
     let mut source = std::error::Error::source(&error);
     while let Some(cause) = source {
+        if let Some(refused) = cause.downcast_ref::<HostRefused>() {
+            return Error::NotAllowed(format!("redirected: {refused}"));
+        }
         message.push_str(&format!(": {cause}"));
         source = cause.source();
     }
@@ -295,7 +360,8 @@ impl Plugin for HttpPlugin {
         };
         let config = parse_input(ctx.config().clone())?;
         Ok(serde_json::to_value(
-            self.send(config, method, request).await?,
+            self.send(ctx.allowed_hosts(), config, method, request)
+                .await?,
         )?)
     }
 }

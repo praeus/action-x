@@ -4,13 +4,14 @@
 use std::sync::Arc;
 
 use app_core::{
-    ActionSpec, AllowedActions, ExecContext, LocalActionManager, LocalPluginManager, Plugin,
-    PluginAction, PluginConfig, PluginManager, PluginSettings, Result,
+    ActionSpec, AllowedActions, AllowedHosts, ExecContext, LocalActionManager, LocalPluginManager,
+    Plugin, PluginAction, PluginConfig, PluginManager, PluginSettings, Result,
 };
 use async_trait::async_trait;
 use serde_json::{json, Value};
 
-/// Plugins that may run every action of the plugin under test, and of `docs`.
+/// Plugins that may run every action of the plugin under test, and of `docs`. They
+/// may reach no hosts.
 pub const CALLERS: [&str; 2] = ["gmail", "calendar"];
 
 /// A real plugin manager with the plugin under test and the [`CALLERS`].
@@ -29,15 +30,22 @@ impl Harness {
         let plugins = LocalPluginManager::new(Arc::new(actions));
         let name = plugin.get_config().name;
         plugins.load(Arc::new(plugin), settings).await.unwrap();
-        let allowed = [format!("{name}/*"), "docs/*".into()];
+        let harness = Self { plugins, name };
         for caller in CALLERS {
-            let settings = PluginSettings::new(AllowedActions::parse(&allowed).unwrap());
-            plugins
-                .load(Arc::new(Caller(caller)), settings)
-                .await
-                .unwrap();
+            harness.add_caller(caller, &[]).await;
         }
-        Self { plugins, name }
+        harness
+    }
+
+    /// Add a plugin like the [`CALLERS`] that may reach these hosts.
+    pub async fn add_caller(&self, name: &'static str, hosts: &[&str]) {
+        let allowed = [format!("{}/*", self.name), "docs/*".into()];
+        let mut settings = PluginSettings::new(AllowedActions::parse(&allowed).unwrap());
+        settings.allowed_hosts = AllowedHosts::parse(hosts).unwrap();
+        self.plugins
+            .load(Arc::new(Caller(name)), settings)
+            .await
+            .unwrap();
     }
 
     /// Run an action of the plugin under test as the UI.

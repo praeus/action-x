@@ -39,7 +39,7 @@ pub use llm::{GenerateOptions, LLMManager, TokenStream, UnavailableLLM};
 pub use manager::Manager;
 pub use name::GLOBAL_NAMESPACE;
 pub use plugins::{
-    ActionRunner, AllowedAction, AllowedActions, ExecContext, Plugin, PluginAction, PluginConfig,
+    ActionRunner, AllowedAction, AllowedActions, AllowedHost, AllowedHosts, ExecContext, Plugin, PluginAction, PluginConfig,
     PluginInfo, PluginManager, PluginMetadata, PluginSettings,
 };
 pub use status::ModelStatus;

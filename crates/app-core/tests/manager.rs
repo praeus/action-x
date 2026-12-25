@@ -100,7 +100,7 @@ async fn internal_plugins_load_when_listed_and_get_their_settings() {
     let manager = start_listing(r#"{"plugins": []}"#).await;
     assert_eq!(manager.plugins().list().await.unwrap(), ["actions", "docs"]);
 
-    let listed = r#"{"plugins": [{"internal": "echo", "config": {"b": 2, "c": null, "d": 2}}]}"#;
+    let listed = r#"{"plugins": [{"internal": "echo", "allowed_hosts": ["a.com"], "config": {"b": 2, "c": null, "d": 2}}]}"#;
     let manager = start_listing(listed).await;
     let config = manager.plugins().exec("echo", "config", json!({})).await;
     assert_eq!(config.unwrap(), json!({"a": 1, "b": 2, "d": 2}));

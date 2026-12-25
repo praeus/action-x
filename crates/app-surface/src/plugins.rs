@@ -200,12 +200,130 @@ impl AllowedActions {
     }
 }
 
+/// One entry of [`AllowedHosts`]: `example.com`, `*.example.com` for the hosts under
+/// it but not itself, or `*` for every host. With a port, as in `localhost:8080`,
+/// it allows only that one, and otherwise only 80 and 443.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct AllowedHost {
+    /// Lowercase. IPv6 addresses are in brackets.
+    host: String,
+    port: Option<u16>,
+}
+
+impl AllowedHost {
+    /// `host` as in a parsed URL: lowercase, and IPv6 addresses in brackets.
+    pub fn allows(&self, host: &str, port: u16) -> bool {
+        let host_allowed = match self.host.strip_prefix('*') {
+            Some("") => true,
+            // The suffix starts with a dot.
+            Some(suffix) => host.len() > suffix.len() && host.ends_with(suffix),
+            None => host == self.host,
+        };
+        let port_allowed = match self.port {
+            Some(allowed) => port == allowed,
+            None => matches!(port, 80 | 443),
+        };
+        host_allowed && port_allowed
+    }
+}
+
+impl FromStr for AllowedHost {
+    type Err = Error;
+
+    fn from_str(text: &str) -> Result<Self> {
+        let bad = || {
+            Error::InvalidArgument(format!(
+                "allowed host `{text}` is not like `example.com`, `*.example.com`, \
+                 `localhost:8080` or `*`"
+            ))
+        };
+        // The colons of an IPv6 address are inside its brackets.
+        let (host, port) = match text.rsplit_once(':') {
+            Some((host, port)) if !port.ends_with(']') => {
+                (host, Some(port.parse().map_err(|_| bad())?))
+            }
+            _ => (text, None),
+        };
+        let valid = match host.strip_prefix('[').and_then(|h| h.strip_suffix(']')) {
+            Some(address) => address.parse::<std::net::Ipv6Addr>().is_ok(),
+            None => {
+                let name = host.strip_prefix("*.").unwrap_or(host);
+                let label = |l: &str| {
+                    let valid = |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '_');
+                    !l.is_empty() && l.chars().all(valid)
+                };
+                host == "*" || name.split('.').all(label)
+            }
+        };
+        if !valid {
+            return Err(bad());
+        }
+        Ok(Self {
+            host: host.to_ascii_lowercase(),
+            port,
+        })
+    }
+}
+
+impl fmt::Display for AllowedHost {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.port {
+            Some(port) => write!(f, "{}:{port}", self.host),
+            None => f.write_str(&self.host),
+        }
+    }
+}
+
+impl TryFrom<String> for AllowedHost {
+    type Error = Error;
+
+    fn try_from(text: String) -> Result<Self> {
+        text.parse()
+    }
+}
+
+impl From<AllowedHost> for String {
+    fn from(entry: AllowedHost) -> Self {
+        entry.to_string()
+    }
+}
+
+/// The hosts a plugin can reach through the `http` plugin. Empty, the default,
+/// allows none.
+#[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct AllowedHosts(Vec<AllowedHost>);
+
+impl AllowedHosts {
+    /// Fails if any entry is malformed.
+    pub fn parse<S: AsRef<str>>(entries: impl IntoIterator<Item = S>) -> Result<Self> {
+        entries
+            .into_iter()
+            .map(|entry| entry.as_ref().parse())
+            .collect::<Result<_>>()
+            .map(Self)
+    }
+
+    /// See [`AllowedHost::allows`].
+    pub fn allows(&self, host: &str, port: u16) -> bool {
+        self.0.iter().any(|entry| entry.allows(host, port))
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+}
+
 /// How a plugin is set up by whoever loads it, as opposed to what it says about
 /// itself in [`PluginConfig`].
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct PluginSettings {
     #[serde(default)]
     pub allowed_actions: AllowedActions,
+    /// Also needs the actions of `http` in `allowed_actions`.
+    #[serde(default, skip_serializing_if = "AllowedHosts::is_empty")]
+    pub allowed_hosts: AllowedHosts,
     /// Merged into the config of each of the plugin's actions, as a JSON Merge
     /// Patch: these values win over the plugin's own, and `null` removes one.
     #[serde(default, skip_serializing_if = "Map::is_empty")]
@@ -267,22 +385,24 @@ pub trait ActionRunner: Send + Sync {
 #[derive(Clone)]
 pub struct ExecContext {
     caller: String,
-    visible: Option<AllowedActions>,
+    caller_settings: Option<Arc<PluginSettings>>,
     config: Value,
     runner: Arc<dyn ActionRunner>,
 }
 
 impl ExecContext {
     /// For [`PluginManager`] implementations, and for testing a plugin alone.
+    /// `caller_settings` are those of the plugin that is the caller, or `None` if
+    /// the action is run by the UI, which has no limits.
     pub fn new(
         caller: impl Into<String>,
-        visible: Option<AllowedActions>,
+        caller_settings: Option<Arc<PluginSettings>>,
         config: Value,
         runner: Arc<dyn ActionRunner>,
     ) -> Self {
         Self {
             caller: caller.into(),
-            visible,
+            caller_settings,
             config,
             runner,
         }
@@ -297,7 +417,12 @@ impl ExecContext {
 
     /// The actions the caller may see. `None` means all of them.
     pub fn visible_actions(&self) -> Option<&AllowedActions> {
-        self.visible.as_ref()
+        Some(&self.caller_settings.as_ref()?.allowed_actions)
+    }
+
+    /// The hosts the caller may reach. `None` means all of them.
+    pub fn allowed_hosts(&self) -> Option<&AllowedHosts> {
+        Some(&self.caller_settings.as_ref()?.allowed_hosts)
     }
 
     /// The config of the action being run.
@@ -416,6 +541,70 @@ mod tests {
         ] {
             assert_eq!(allowed.covers(&entry.parse().unwrap()), covered, "{entry}");
         }
+    }
+
+    #[test]
+    fn allowed_hosts_match_names_and_ports() {
+        let hosts = [
+            "API.example.com",
+            "*.google.com",
+            "localhost:8080",
+            "[::1]:81",
+            "10.0.0.1",
+        ];
+        let hosts = AllowedHosts::parse(hosts).unwrap();
+        for (host, port, allowed) in [
+            ("api.example.com", 443, true),
+            ("api.example.com", 80, true),
+            ("api.example.com", 8443, false),
+            ("example.com", 443, false),
+            ("x.api.example.com", 443, false),
+            ("api.example.com.evil.org", 443, false),
+            ("a.google.com", 443, true),
+            ("a.b.google.com", 443, true),
+            ("google.com", 443, false),
+            (".google.com", 443, false),
+            ("evilgoogle.com", 443, false),
+            ("localhost", 8080, true),
+            ("localhost", 80, false),
+            ("[::1]", 81, true),
+            ("[::1]", 80, false),
+            ("10.0.0.1", 80, true),
+            ("10.0.0.10", 80, false),
+        ] {
+            assert_eq!(hosts.allows(host, port), allowed, "{host}:{port}");
+        }
+        assert!(AllowedHosts::parse(["*"]).unwrap().allows("anything", 443));
+        assert!(!AllowedHosts::parse(["*"]).unwrap().allows("anything", 22));
+        assert!(AllowedHosts::parse(["*:22"]).unwrap().allows("anything", 22));
+        assert!(!AllowedHosts::default().allows("localhost", 80));
+    }
+
+    #[test]
+    fn malformed_hosts_are_refused() {
+        for bad in [
+            "",
+            "https://example.com",
+            "example.com/path",
+            "example.com:",
+            "example.com:x",
+            "example.com:70000",
+            "user@example.com",
+            "*example.com",
+            "a.*.com",
+            "**",
+            "*.",
+            "a..b",
+            "::1",
+            "[x]",
+            "[]",
+            " example.com",
+        ] {
+            assert!(AllowedHosts::parse([bad]).is_err(), "{bad:?}");
+        }
+        let json = json!(["example.com", "*.example.com:81", "[::1]"]);
+        let hosts: AllowedHosts = serde_json::from_value(json.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&hosts).unwrap(), json);
     }
 
     #[test]
