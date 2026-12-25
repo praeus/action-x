@@ -32,7 +32,10 @@ impl Harness {
         let allowed = [format!("{name}/*"), "docs/*".into()];
         for caller in CALLERS {
             let settings = PluginSettings::new(AllowedActions::parse(&allowed).unwrap());
-            plugins.load(Arc::new(Caller(caller)), settings).await.unwrap();
+            plugins
+                .load(Arc::new(Caller(caller)), settings)
+                .await
+                .unwrap();
         }
         Self { plugins, name }
     }

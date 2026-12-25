@@ -325,6 +325,10 @@ to ask for another's. In the credential store each plugin has its own service na
 Errors never include stored values. The UI can set, check and delete any plugin's
 secrets with the `secret_*` commands, but not read them.
 
+A plugin from a folder cannot take the name of one compiled into the app, even one that
+`plugins.json` does not list. Otherwise it could pose as `secrets` and be handed what
+others store.
+
 This has limits. Secrets go by the plugin's name, so a different plugin later installed
 under the same name would get them. Plugins written in Rust are part of the app and
 are trusted. Other programs of the same user may be able to read the credential

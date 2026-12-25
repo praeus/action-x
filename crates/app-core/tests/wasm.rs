@@ -11,9 +11,11 @@ use std::time::{Duration, Instant};
 
 use app_core::plugins::{builtin, load_listed, PluginFolders};
 use app_core::{
-    ActionManager, DocManager, Error, LocalActionManager, LocalDocManager, LocalPluginManager,
-    PluginManager, PluginSettings, Result, Scope,
+    ActionManager, DocManager, Error, ExecContext, LocalActionManager, LocalDocManager,
+    LocalManager, LocalPluginManager, Manager, ManagerConfig, Plugin, PluginConfig, PluginManager,
+    PluginSettings, Result, Scope,
 };
+use async_trait::async_trait;
 use serde_json::{json, Value};
 use tempfile::TempDir;
 use zip::write::SimpleFileOptions;
@@ -583,6 +585,59 @@ async fn a_failed_install_leaves_nothing_behind() {
     assert_eq!(app.installed(), ["plugins.json"]);
     let list = fs::read_to_string(app.path("plugins/plugins.json")).unwrap();
     assert_eq!(list, "not json");
+}
+
+/// A plugin compiled into the app.
+struct Vault;
+
+#[async_trait]
+impl Plugin for Vault {
+    fn get_config(&self) -> PluginConfig {
+        PluginConfig {
+            name: "vault".into(),
+            actions: Vec::new(),
+        }
+    }
+
+    async fn exec(&self, _: &ExecContext, _: &str, _: Value) -> Result<Value> {
+        unreachable!()
+    }
+}
+
+#[tokio::test]
+async fn a_plugin_cannot_pose_as_one_compiled_into_the_app() {
+    let dir = tempfile::tempdir().unwrap();
+    // The one it imitates is not listed, so it is not loaded.
+    write_probe(&dir.path().join("plugins/listed"), "vault", false, &["count"]);
+    write_json(
+        &dir.path().join("plugins/plugins.json"),
+        json!({"plugins": [{"path": "listed"}]}),
+    );
+    #[cfg_attr(
+        not(any(feature = "llm", feature = "transcription")),
+        allow(unused_mut)
+    )]
+    let mut config = ManagerConfig::new(dir.path());
+    #[cfg(feature = "llm")]
+    {
+        config.llm = None;
+    }
+    #[cfg(feature = "transcription")]
+    {
+        config.transcription = None;
+    }
+    let manager = LocalManager::start_with(config, |_| vec![Arc::new(Vault)])
+        .await
+        .unwrap();
+    let plugins = manager.plugins();
+    assert_eq!(plugins.list().await.unwrap(), ["actions", "docs"]);
+
+    let source = dir.path().join("source");
+    for name in ["vault", "Vault"] {
+        write_probe(&source, name, false, &["count"]);
+        let refused = plugins.install(&source, PluginSettings::default()).await;
+        assert!(matches!(refused, Err(Error::AlreadyExists(_))), "{refused:?}");
+    }
 }
 
 #[tokio::test]

@@ -89,7 +89,8 @@ impl LocalManager {
     }
 
     /// Like [`LocalManager::start`], with more plugins written in Rust. They load
-    /// only if `plugins.json` lists them, as `{"internal": "<name>"}`.
+    /// only if `plugins.json` lists them, as `{"internal": "<name>"}`. Either way,
+    /// no plugin from a folder can take their names.
     ///
     /// `internal` is given the manager, whose services are started but which has
     /// no plugins yet, for plugins that use those services.
@@ -99,7 +100,7 @@ impl LocalManager {
     ) -> Result<Self> {
         let docs: Arc<dyn DocManager> = Arc::new(LocalDocManager::open(&config.db_path).await?);
         let actions: Arc<dyn ActionManager> = Arc::new(LocalActionManager::open(Vec::new()).await?);
-        let plugins: Arc<dyn PluginManager> = Arc::new(LocalPluginManager::with_folders(
+        let plugins = Arc::new(LocalPluginManager::with_folders(
             actions.clone(),
             config.plugins.clone(),
         ));
@@ -123,12 +124,14 @@ impl LocalManager {
             "built without the `transcription` feature".into(),
         ));
 
-        let manager = Self::from_parts(docs, actions, plugins, llm, transcription);
+        let manager = Self::from_parts(docs, actions, plugins.clone(), llm, transcription);
+        let internal = internal(&manager);
+        plugins.reserve(internal.iter().map(|plugin| plugin.get_config().name));
         load_listed(
             &*manager.plugins,
             &config.plugins.plugins,
             builtin(manager.docs(), manager.actions()),
-            internal(&manager),
+            internal,
         )
         .await?;
         Ok(manager)

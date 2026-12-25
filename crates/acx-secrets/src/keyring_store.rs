@@ -108,9 +108,7 @@ fn convert(error: keyring::Error) -> Error {
         keyring::Error::BadEncoding(_) | keyring::Error::BadDataFormat(..) => {
             Error::Secrets("the stored value is malformed".into())
         }
-        keyring::Error::Ambiguous(_) => {
-            Error::Secrets("more than one stored value matches".into())
-        }
+        keyring::Error::Ambiguous(_) => Error::Secrets("more than one stored value matches".into()),
         other => Error::Secrets(other.to_string()),
     }
 }
@@ -155,11 +153,16 @@ mod tests {
 
     #[test]
     fn no_two_secrets_share_an_entry() {
-        let names = ["a", "A", "b", "ab", "aB", "Ab", "AB", "a-b", "a_b", "-", "_"];
+        let names = [
+            "a", "A", "b", "ab", "aB", "Ab", "AB", "a-b", "a_b", "-", "_",
+        ];
         let mut seen = std::collections::BTreeSet::new();
         for namespace in names {
             for name in names {
-                assert!(seen.insert(on_windows(namespace, name)), "{namespace} {name}");
+                assert!(
+                    seen.insert(on_windows(namespace, name)),
+                    "{namespace} {name}"
+                );
             }
         }
     }
@@ -181,7 +184,10 @@ mod tests {
             keyring::Error::BadDataFormat(secret, "hunter2".into()),
         ] {
             let shown = format!("{:?}", convert(error));
-            assert!(!shown.contains("hunter2") && !shown.contains("104"), "{shown}");
+            assert!(
+                !shown.contains("hunter2") && !shown.contains("104"),
+                "{shown}"
+            );
         }
     }
 }

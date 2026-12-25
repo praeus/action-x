@@ -46,7 +46,11 @@ async fn sends_each_kind_of_body_with_each_method() {
     let (server, http) = start().await;
     let kinds = [
         ("json", json!({"a": [1, null]}), "application/json"),
-        ("form", json!({"a b": "c&d"}), "application/x-www-form-urlencoded"),
+        (
+            "form",
+            json!({"a b": "c&d"}),
+            "application/x-www-form-urlencoded",
+        ),
         ("text", json!("hi"), "text/plain; charset=utf-8"),
     ];
     for (kind, body, content_type) in kinds {
@@ -59,9 +63,16 @@ async fn sends_each_kind_of_body_with_each_method() {
                 "form" => mock.and(body_string("a+b=c%26d")),
                 _ => mock.and(body_string("hi")),
             };
-            mock.respond_with(ResponseTemplate::new(201)).expect(1).mount(&server).await;
+            mock.respond_with(ResponseTemplate::new(201))
+                .expect(1)
+                .mount(&server)
+                .await;
             let input = json!({"url": format!("{}/{kind}", server.uri()), "body": {kind: body}});
-            assert_eq!(http.ui(name, input).await.unwrap()["status"], 201, "{name} {kind}");
+            assert_eq!(
+                http.ui(name, input).await.unwrap()["status"],
+                201,
+                "{name} {kind}"
+            );
         }
     }
 }
@@ -93,7 +104,9 @@ async fn cookies_are_not_kept_for_the_next_caller() {
         .mount(&server)
         .await;
     for caller in ["gmail", "calendar"] {
-        http.run(caller, "get", json!({"url": server.uri()})).await.unwrap();
+        http.run(caller, "get", json!({"url": server.uri()}))
+            .await
+            .unwrap();
     }
     for request in server.received_requests().await.unwrap() {
         assert!(!request.headers.contains_key("cookie"));
@@ -106,9 +119,18 @@ async fn refuses_bad_requests() {
     for (action, input) in [
         ("get", json!({"url": "nonsense"})),
         ("get", json!({"url": "file:///etc/passwd"})),
-        ("get", json!({"url": "http://localhost", "headers": {"a b": "c"}})),
-        ("get", json!({"url": "http://localhost", "headers": {"a": "se\ncret"}})),
-        ("post", json!({"url": "http://localhost", "body": {"base64": "%"}})),
+        (
+            "get",
+            json!({"url": "http://localhost", "headers": {"a b": "c"}}),
+        ),
+        (
+            "get",
+            json!({"url": "http://localhost", "headers": {"a": "se\ncret"}}),
+        ),
+        (
+            "post",
+            json!({"url": "http://localhost", "body": {"base64": "%"}}),
+        ),
     ] {
         let error = http.ui(action, input.clone()).await.unwrap_err();
         assert_eq!(error.kind(), "invalid_argument", "{input}: {error}");
@@ -122,9 +144,15 @@ async fn refuses_bad_requests() {
 async fn limits_time_and_size() {
     let server = MockServer::start().await;
     let slow = ResponseTemplate::new(200).set_delay(std::time::Duration::from_secs(20));
-    Mock::given(path("/slow")).respond_with(slow).mount(&server).await;
+    Mock::given(path("/slow"))
+        .respond_with(slow)
+        .mount(&server)
+        .await;
     let long = ResponseTemplate::new(200).set_body_string("12345");
-    Mock::given(path("/long")).respond_with(long).mount(&server).await;
+    Mock::given(path("/long"))
+        .respond_with(long)
+        .mount(&server)
+        .await;
 
     let limits = settings(json!({"timeout_seconds": 1, "max_response_bytes": 4}));
     let http = Harness::with_settings(HttpPlugin::new().unwrap(), limits).await;

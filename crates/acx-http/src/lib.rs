@@ -23,11 +23,26 @@ const CREATED_AT: i64 = 1_798_156_800_000;
 /// The actions, and whether each takes a body.
 const METHODS: [(&str, Method, bool, &str); 6] = [
     ("get", Method::GET, false, "Fetch a URL"),
-    ("head", Method::HEAD, false, "Fetch only the status and headers of a URL"),
+    (
+        "head",
+        Method::HEAD,
+        false,
+        "Fetch only the status and headers of a URL",
+    ),
     ("post", Method::POST, true, "Send data to a URL with POST"),
     ("put", Method::PUT, true, "Send data to a URL with PUT"),
-    ("patch", Method::PATCH, true, "Send data to a URL with PATCH"),
-    ("delete", Method::DELETE, true, "Send a DELETE request to a URL"),
+    (
+        "patch",
+        Method::PATCH,
+        true,
+        "Send data to a URL with PATCH",
+    ),
+    (
+        "delete",
+        Method::DELETE,
+        true,
+        "Send a DELETE request to a URL",
+    ),
 ];
 
 /// Makes HTTP requests for other plugins. A response with an error status is a
@@ -210,7 +225,10 @@ fn encode(body: Body) -> Result<(Option<&'static str>, Vec<u8>)> {
             let mut form = Url::parse("form:").expect("a valid URL");
             form.query_pairs_mut().extend_pairs(fields);
             let encoded = form.query().unwrap_or_default().to_owned();
-            (Some("application/x-www-form-urlencoded"), encoded.into_bytes())
+            (
+                Some("application/x-www-form-urlencoded"),
+                encoded.into_bytes(),
+            )
         }
         Body::Text(text) => (Some("text/plain; charset=utf-8"), text.into_bytes()),
         Body::Base64(text) => {

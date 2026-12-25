@@ -42,6 +42,9 @@ struct Inner {
     /// `None` if plugins cannot be loaded from folders.
     folders: Option<PluginFolders>,
     plugins: RwLock<BTreeMap<String, Loaded>>,
+    /// Names that plugins from folders may not have.
+    #[cfg(feature = "wasm")]
+    reserved: RwLock<Vec<String>>,
     /// Held while loading, so two plugins cannot claim one name.
     loading: Mutex<()>,
     #[cfg(feature = "wasm")]
@@ -75,12 +78,23 @@ impl LocalPluginManager {
             actions,
             folders,
             plugins: RwLock::default(),
+            #[cfg(feature = "wasm")]
+            reserved: RwLock::default(),
             loading: Mutex::default(),
             #[cfg(feature = "wasm")]
             installing: Mutex::default(),
             #[cfg(feature = "wasm")]
             runtime: Default::default(),
         }))
+    }
+
+    /// Refuse to load or install plugins from folders under these names, in any
+    /// case. Meant for the plugins compiled into the app, loaded or not: a plugin
+    /// that calls itself `secrets` would be given what others mean to store there.
+    #[cfg_attr(not(feature = "wasm"), allow(unused_variables))]
+    pub fn reserve(&self, names: impl IntoIterator<Item = String>) {
+        #[cfg(feature = "wasm")]
+        self.0.reserved.write().unwrap().extend(names);
     }
 }
 
@@ -118,6 +132,14 @@ impl Inner {
         let inner = self.clone();
         blocking(move || {
             let folder = PluginFolder::read(&path)?;
+            let reserved = inner.reserved.read().unwrap();
+            if reserved.iter().any(|r| r.eq_ignore_ascii_case(&folder.name)) {
+                return Err(Error::AlreadyExists(format!(
+                    "plugin `{}`, which is part of the app",
+                    folder.name
+                )));
+            }
+            drop(reserved);
             let logs = &inner.folders()?.logs;
             let mut runtime = inner.runtime.lock().unwrap();
             let runtime = match &mut *runtime {

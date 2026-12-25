@@ -24,7 +24,10 @@ impl LLMManager for Echo {
     }
 
     async fn prompt_stream(&self, prompt: &str, options: GenerateOptions) -> Result<TokenStream> {
-        let pieces = [Ok(prompt.to_owned()), Ok(format!(" {}", options.max_tokens))];
+        let pieces = [
+            Ok(prompt.to_owned()),
+            Ok(format!(" {}", options.max_tokens)),
+        ];
         Ok(Box::pin(futures::stream::iter(pieces)))
     }
 }
@@ -45,5 +48,8 @@ async fn says_when_there_is_no_model() {
     let llm = Harness::new(LlmPlugin::new(Arc::new(UnavailableLLM("off".into())))).await;
     let error = llm.ui("prompt", json!({"prompt": "hi"})).await.unwrap_err();
     assert_eq!(error.kind(), "model_unavailable");
-    assert_eq!(llm.ui("status", json!({})).await.unwrap()["state"], "failed");
+    assert_eq!(
+        llm.ui("status", json!({})).await.unwrap()["state"],
+        "failed"
+    );
 }

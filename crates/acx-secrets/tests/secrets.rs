@@ -15,7 +15,9 @@ async fn sets_replaces_and_deletes_secrets() {
     assert_eq!(run("delete", token.clone()).await.unwrap(), false);
 
     for value in ["one", "two"] {
-        run("set", json!({"name": "token", "value": value})).await.unwrap();
+        run("set", json!({"name": "token", "value": value}))
+            .await
+            .unwrap();
         assert_eq!(run("get", token.clone()).await.unwrap(), value);
     }
     assert_eq!(run("exists", token.clone()).await.unwrap(), true);
@@ -29,15 +31,37 @@ async fn a_plugin_reaches_only_its_own_secrets() {
     let secrets = Harness::new(SecretsPlugin::new(store.clone())).await;
     store.set("gmail", "token", "gmail's").await.unwrap();
     let token = json!({"name": "token"});
-    assert_eq!(secrets.run("gmail", "get", token.clone()).await.unwrap(), "gmail's");
+    assert_eq!(
+        secrets.run("gmail", "get", token.clone()).await.unwrap(),
+        "gmail's"
+    );
 
     // The same name is another secret for everyone else, the UI included.
-    assert_eq!(secrets.run("calendar", "get", token.clone()).await.unwrap(), Value::Null);
-    assert_eq!(secrets.run("calendar", "exists", token.clone()).await.unwrap(), false);
-    assert_eq!(secrets.run("calendar", "delete", token.clone()).await.unwrap(), false);
+    assert_eq!(
+        secrets.run("calendar", "get", token.clone()).await.unwrap(),
+        Value::Null
+    );
+    assert_eq!(
+        secrets
+            .run("calendar", "exists", token.clone())
+            .await
+            .unwrap(),
+        false
+    );
+    assert_eq!(
+        secrets
+            .run("calendar", "delete", token.clone())
+            .await
+            .unwrap(),
+        false
+    );
     assert_eq!(secrets.ui("get", token.clone()).await.unwrap(), Value::Null);
     secrets
-        .run("calendar", "set", json!({"name": "token", "value": "calendar's"}))
+        .run(
+            "calendar",
+            "set",
+            json!({"name": "token", "value": "calendar's"}),
+        )
         .await
         .unwrap();
     assert_eq!(secrets.run("gmail", "get", token).await.unwrap(), "gmail's");
@@ -52,7 +76,10 @@ async fn a_plugin_reaches_only_its_own_secrets() {
         assert!(matches!(error, Error::Validation(_)), "{error}");
     }
     for name in ["gmail/token", "../gmail/token", "gmail.token"] {
-        let error = secrets.run("calendar", "get", json!({ "name": name })).await.unwrap_err();
+        let error = secrets
+            .run("calendar", "get", json!({ "name": name }))
+            .await
+            .unwrap_err();
         assert_eq!(error.kind(), "invalid_name", "{name}");
     }
 }
@@ -73,7 +100,10 @@ async fn the_credential_store_keeps_plugins_apart() {
     for owner in owners {
         store.set(owner, "token", "old").await.unwrap();
         // Google's access tokens can be 2048 bytes.
-        store.set(owner, "token", &format!("{owner} é {}", "x".repeat(2048))).await.unwrap();
+        store
+            .set(owner, "token", &format!("{owner} é {}", "x".repeat(2048)))
+            .await
+            .unwrap();
     }
     // Another instance, as after a restart.
     let store = KeyringStore::new(&app);

@@ -34,12 +34,24 @@ async fn transcribes_a_wav_file() {
     let plugin = Harness::new(TranscriptionPlugin::new(Arc::new(Count))).await;
     // 16-bit mono at 8000 Hz, holding two samples.
     let wav = "UklGRigAAABXQVZFZm10IBAAAAABAAEAQB8AAIA+AAACABAAZGF0YQQAAAAAAAAA";
-    let transcript = plugin.run("gmail", "transcribe_wav", json!({ "wav": wav })).await.unwrap();
+    let transcript = plugin
+        .run("gmail", "transcribe_wav", json!({ "wav": wav }))
+        .await
+        .unwrap();
     assert_eq!(transcript["text"], "2 at 8000");
-    assert_eq!(plugin.ui("status", json!({})).await.unwrap(), json!({"state": "ready"}));
+    assert_eq!(
+        plugin.ui("status", json!({})).await.unwrap(),
+        json!({"state": "ready"})
+    );
 
-    let error = plugin.ui("transcribe_wav", json!({"wav": "%"})).await.unwrap_err();
+    let error = plugin
+        .ui("transcribe_wav", json!({"wav": "%"}))
+        .await
+        .unwrap_err();
     assert_eq!(error.kind(), "invalid_argument");
-    let error = plugin.ui("transcribe_wav", json!({"wav": "AAAA"})).await.unwrap_err();
+    let error = plugin
+        .ui("transcribe_wav", json!({"wav": "AAAA"}))
+        .await
+        .unwrap_err();
     assert_eq!(error.kind(), "audio");
 }
