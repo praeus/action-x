@@ -135,7 +135,7 @@ impl Sort {
 pub const DEFAULT_PAGE_SIZE: u32 = 50;
 pub const MAX_PAGE_SIZE: u32 = 1000;
 
-fn default_limit() -> u32 {
+pub(crate) fn default_limit() -> u32 {
     DEFAULT_PAGE_SIZE
 }
 

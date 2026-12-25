@@ -5,8 +5,8 @@ desktop (Tauri 2), using local models for transcription and tooling. Planned
 integrations include Facebook, Gmail, Reddit and LiveJournal.
 
 What exists so far is the base: a namespaced document store with search
-(DocManager), a local LLM (llama.cpp) and speech-to-text (sherpa-onnx +
-SenseVoice). The managers that interpret and execute commands come next.
+(DocManager), a registry of actions (ActionManager), a local LLM (llama.cpp)
+and speech-to-text (sherpa-onnx + SenseVoice). Running actions, and choosing them from commands, comes next.
 
 The project started as a copy of
 [template-app](https://github.com/praeus/template-app).
@@ -14,16 +14,17 @@ The project started as a copy of
 ## Layout
 
 ```
-crates/app-surface/   the service surface: Manager, DocManager, LLMManager,
-                      TranscriptionManager traits, their types and Error
+crates/app-surface/   the service surface: Manager, DocManager, ActionManager,
+                      LLMManager, TranscriptionManager traits, their types and Error
                       (no native deps; share this with UIs, clients, other crates)
 crates/app-core/      local implementations (no Tauri dependency); re-exports the surface
   src/manager.rs      LocalManager + ManagerConfig
   src/docs/           LocalDocManager (libSQL), field paths
+  src/actions/        LocalActionManager (in-memory libSQL)
   src/llm/            LocalLLMManager (llama.cpp)
   src/transcription/  LocalTranscriptionManager (sherpa-onnx)
   src/models.rs       model download
-  tests/              docs, llm, transcription and manager tests
+  tests/              docs, actions, llm, transcription and manager tests
 src-tauri/            the Tauri app: starts LocalManager, exposes it as commands
   gen/android/        generated Android project (`tauri android init`)
 ui/                   placeholder frontend (static HTML)
@@ -39,7 +40,8 @@ surface, so `app_core::DocManager` and `app_surface::DocManager` are the same
 trait.
 
 Everything is reached through `Manager`, whose sub-managers are trait objects:
-`docs()` → `DocManager`, `llm()` → `LLMManager`, `transcription()` →
+`docs()` → `DocManager`, `actions()` → `ActionManager`, `llm()` →
+`LLMManager`, `transcription()` →
 `TranscriptionManager`. All methods are async (tokio). `LocalManager` runs
 them in-process; `LocalManager::from_parts` accepts any implementations, so a
 client for a remote service can replace a local one later.
@@ -64,7 +66,8 @@ a scope that says where to act:
   gives two results.
 
 The namespace is trusted: DocManager does not check who is calling. The UI may
-use any namespace; actions, to be added later, will be limited to their own.
+use any namespace. Actions, once they can be run, will see only documents in
+their own namespace or the global one.
 
 Namespaces and names may contain only ASCII letters, digits, hyphens and
 underscores, and are case-sensitive. Schemas are shared by all namespaces.
@@ -84,6 +87,43 @@ prefix, results ranked by bm25 with a highlighted snippet.
 
 Read-modify-write methods run in an immediate transaction on a single
 connection, so concurrent `set_field`/`merge_upsert` calls never lose updates.
+
+### ActionManager
+
+Actions are functions with described parameters. ActionManager holds what is
+known about them; it does not run them yet. An action has:
+
+- a **namespace** and **name**, with the same naming rules as documents; the
+  namespace may not be `global`
+- a **description** and sample **phrases** that ask for it
+- an **input schema**, a JSON Schema of type `object`, and an optional **output
+  schema**
+- an optional **created date** (`created_at`, Unix milliseconds), given by
+  whoever supplies the action; it can be sorted by, and actions without one come
+  last
+- a **config**, a JSON object internal to the action, which only `get_config`
+  returns
+
+The schemas belong to the action and are not in the `schema` table. They must
+be self-contained: a `$ref` can only point inside the same schema.
+
+| | |
+|---|---|
+| Registering | `add` (one or more actions, all or none) |
+| Schemas and metadata | `get` |
+| Config | `get_config` |
+| Queries | `list` and `search`, both with an `ActionQuery`: namespace, sort, offset/limit paging with a total count |
+
+Unlike documents, actions are not hidden by namespace. `list` and `search` cover
+every namespace, and `namespace` in the query is only a filter. ActionManager
+does not check who is asking. Once registered, an action cannot be changed.
+
+`search` covers names, descriptions and phrases, and ranks matches in phrases
+highest. By default every word must match, as for documents. With `match` set
+to `any`, one is enough, so a whole spoken sentence can find its action.
+
+Everything is in memory. `LocalManager::start` takes the list of actions to
+begin with, and actions added later are gone when the app closes.
 
 ### LLMManager
 
@@ -110,17 +150,21 @@ Models are stored under `<app data dir>/models`.
 ## Tauri commands
 
 `schema_put/get/delete/list`, `doc_create/get/set/get_field/set_field/
-remove_field/merge_upsert/exists/delete/verify/list/search`, `llm_status`,
+remove_field/merge_upsert/exists/delete/verify/list/search`,
+`action_get/list/search`, `llm_status`,
 `llm_prompt`, `llm_prompt_stream` (streams `{event: "token" | "done" |
 "error"}` over a `Channel`), `transcription_status`, `transcribe` (samples +
-sample rate), `transcribe_wav`. The `doc_*` commands
-take a `namespace` and an optional `scope` (default `namespace`); `doc_list` and
-`doc_search` take the scope in `query`. Errors are `{kind, message, details}`.
+sample rate), `transcribe_wav`. The `doc_*`
+commands take a `namespace` and an optional `scope` (default `namespace`);
+`doc_list` and `doc_search` take the scope in `query`. `action_list` and
+`action_search` take an optional `namespace` filter in `query`. Errors are
+`{kind, message, details}`.
 
 ```js
 const { invoke, Channel } = window.__TAURI__.core;
 await invoke("doc_merge_upsert", { namespace: "notes", name: "n1", patch: { title: "Hi" } });
 const page = await invoke("doc_search", { namespace: "notes", text: "hi", query: { limit: 20 } });
+const hits = await invoke("action_search", { text: "send an email to Bob", query: { match: "any" } });
 const onEvent = new Channel();
 onEvent.onmessage = (m) => m.event === "token" && console.log(m.data);
 await invoke("llm_prompt_stream", { prompt: "Hello", onEvent });
@@ -144,7 +188,7 @@ npm run tauri android build -- --target aarch64 --apk  # Android
 ```
 cargo test -p app-core                       # fast tests (no model downloads)
 cargo test -p app-core -- --include-ignored  # also the model tests
-cargo test -p app-core --no-default-features # documents only, no native ML deps
+cargo test -p app-core --no-default-features # documents and actions only, no native ML deps
 ```
 
 The model tests download ~730 MB into `target/test-models` once (override

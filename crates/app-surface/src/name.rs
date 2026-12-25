@@ -1,4 +1,4 @@
-//! Rules for document names and namespaces.
+//! Rules for the names and namespaces of documents and actions.
 
 use crate::{Error, Result};
 
@@ -10,12 +10,12 @@ use crate::{Error, Result};
 /// [`ListScope`]: crate::ListScope
 pub const GLOBAL_NAMESPACE: &str = "global";
 
-/// Check a document name: one or more ASCII letters, digits, `-` or `_`.
+/// Check the name of a document or action: one or more ASCII letters, digits, `-` or `_`.
 pub fn validate_name(name: &str) -> Result<()> {
-    validate(name, "document name")
+    validate(name, "name")
 }
 
-/// Check a caller's namespace. It follows the same rules as a document name,
+/// Check the namespace of a caller or an action. It follows the same rules as a name,
 /// and may not be the reserved [`GLOBAL_NAMESPACE`].
 pub fn validate_namespace(namespace: &str) -> Result<()> {
     if namespace == GLOBAL_NAMESPACE {

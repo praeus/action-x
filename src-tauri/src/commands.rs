@@ -4,7 +4,7 @@
 //! { namespace, name, path })`); errors are `{ kind, message, details }` objects.
 
 use app_core::{
-    AudioClip, Document, GenerateOptions, ListQuery, ModelStatus, Page, Scope, SearchHit,
+    Action, ActionHit, ActionQuery, AudioClip, Document, GenerateOptions, ListQuery, ModelStatus, Page, Scope, SearchHit,
     Transcript,
 };
 use futures::StreamExt;
@@ -230,6 +230,41 @@ pub async fn doc_search(
         .0
         .docs()
         .search(&namespace, &text, &query.unwrap_or_default())
+        .await
+}
+
+// ----- actions -----------------------------------------------------------
+//
+// Actions of every namespace are visible; a query can filter by one. Config is
+// not available here.
+
+#[tauri::command]
+pub async fn action_get(
+    state: State<'_, AppState>,
+    namespace: String,
+    name: String,
+) -> Result<Option<Action>> {
+    state.0.actions().get(&namespace, &name).await
+}
+
+#[tauri::command]
+pub async fn action_list(
+    state: State<'_, AppState>,
+    query: Option<ActionQuery>,
+) -> Result<Page<Action>> {
+    state.0.actions().list(&query.unwrap_or_default()).await
+}
+
+#[tauri::command]
+pub async fn action_search(
+    state: State<'_, AppState>,
+    text: String,
+    query: Option<ActionQuery>,
+) -> Result<Page<ActionHit>> {
+    state
+        .0
+        .actions()
+        .search(&text, &query.unwrap_or_default())
         .await
 }
 

@@ -12,9 +12,11 @@ use tokio::sync::Mutex;
 
 use super::{
     path, DocManager, Document, FilterOp, ListQuery, ListScope, Page, Scope, SearchHit,
-    SortDirection, SortKey, MAX_PAGE_SIZE,
+    SortDirection, SortKey,
 };
+use crate::db::{count, fts_query, is_constraint, page_size};
 use crate::name::{validate_name, validate_namespace, GLOBAL_NAMESPACE};
+use crate::schema::{compile, validate_with};
 use crate::{Error, Result};
 
 const MIGRATION: &str = r#"
@@ -685,30 +687,7 @@ fn resolve(namespace: &str, scope: Scope) -> Result<&str> {
 
 /// How a document is named in error messages.
 fn key(namespace: &str, name: &str) -> String {
-    format!("`{name}` in namespace `{namespace}`")
-}
-
-fn page_size(limit: u32) -> Result<u32> {
-    match limit {
-        0 => Err(Error::InvalidArgument("limit must be at least 1".into())),
-        l if l > MAX_PAGE_SIZE => Err(Error::InvalidArgument(format!(
-            "limit must be at most {MAX_PAGE_SIZE}"
-        ))),
-        l => Ok(l),
-    }
-}
-
-/// Turn user text into an FTS5 query: every word quoted (so punctuation and
-/// FTS operators are taken literally), all required, the last one as a prefix.
-fn fts_query(text: &str) -> Option<String> {
-    let words: Vec<String> = text
-        .split_whitespace()
-        .map(|w| format!("\"{}\"", w.replace('"', "\"\"")))
-        .collect();
-    if words.is_empty() {
-        return None;
-    }
-    Some(format!("{}*", words.join(" ")))
+    format!("document `{name}` in namespace `{namespace}`")
 }
 
 fn like_escape(s: &str) -> String {
@@ -735,12 +714,6 @@ fn json_to_sql(value: &Value) -> SqlValue {
         // json_extract returns objects and arrays as minified JSON text.
         other => SqlValue::Text(other.to_string()),
     }
-}
-
-async fn count(conn: &Connection, sql: &str, params: Vec<SqlValue>) -> Result<u64> {
-    let mut rows = conn.query(sql, params).await?;
-    let row = rows.next().await?.expect("count(*) returns a row");
-    Ok(row.get::<i64>(0)? as u64)
 }
 
 async fn fetch(conn: &Connection, namespace: &str, name: &str) -> Result<Option<Document>> {
@@ -777,34 +750,6 @@ fn document_from_row(row: &Row) -> Result<Document> {
         created_at: row.get(4)?,
         updated_at: row.get(5)?,
     })
-}
-
-fn compile(schema: &Value) -> Result<jsonschema::Validator> {
-    jsonschema::validator_for(schema).map_err(|e| Error::InvalidSchema(e.to_string()))
-}
-
-fn validate_with(validator: &jsonschema::Validator, contents: &Value) -> Result<()> {
-    let errors: Vec<String> = validator
-        .iter_errors(contents)
-        .map(|e| {
-            let at = e.instance_path().to_string();
-            if at.is_empty() {
-                e.to_string()
-            } else {
-                format!("{at}: {e}")
-            }
-        })
-        .collect();
-    if errors.is_empty() {
-        Ok(())
-    } else {
-        Err(Error::Validation(errors))
-    }
-}
-
-fn is_constraint(e: &libsql::Error, kind: &str) -> bool {
-    let msg = e.to_string();
-    msg.contains("constraint failed") && msg.contains(kind)
 }
 
 fn now_ms() -> i64 {
