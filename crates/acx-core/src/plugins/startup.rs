@@ -49,6 +49,8 @@ struct Entry {
     config: Map<String, Value>,
     #[serde(default)]
     timeout_seconds: Option<NonZeroU64>,
+    #[serde(default)]
+    max_memory_mb: Option<NonZeroU64>,
 }
 
 enum Source {
@@ -67,11 +69,17 @@ fn parse(entry: &Value) -> Result<(Source, PluginSettings)> {
             ))
         }
     };
+    if entry.max_memory_mb.is_some() && matches!(source, Source::Internal(_)) {
+        return Err(Error::InvalidArgument(
+            "`max_memory_mb` is only for plugins with a `path`".into(),
+        ));
+    }
     let settings = PluginSettings {
         allowed_actions: entry.allowed_actions,
         allowed_hosts: entry.allowed_hosts,
         config: entry.config,
         timeout_seconds: entry.timeout_seconds,
+        max_memory_mb: entry.max_memory_mb,
     };
     Ok((source, settings))
 }
