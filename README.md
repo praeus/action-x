@@ -237,7 +237,8 @@ too, or they are downloaded again.
       "path": "C:/dev/gmail",
       "allowed_actions": ["docs/*", "http/*"],
       "allowed_hosts": ["gmail.googleapis.com"],
-      "timeout_seconds": 300
+      "timeout_seconds": 300,
+      "max_memory_mb": 128
     },
     { "internal": "my_rust_plugin" }
   ]
@@ -254,6 +255,9 @@ too, or they are downloaded again.
 - `config` is merged into the config of each of the plugin's actions, and wins.
 - `timeout_seconds` limits each call, including the actions it runs. WASM plugins
   have 120 by default, and those in Rust no limit.
+- `max_memory_mb` limits the memory of a WASM plugin. The default is 256, or 64 on
+  Android. It applies to each running instance, so calls that run at the same time can
+  each use that much. An `internal` plugin cannot have it.
 
 An entry that cannot be loaded is logged and skipped.
 
@@ -280,8 +284,9 @@ actions, `get-config`, and `log`. JSON crosses as text.
 - **Permissions.** `requested_actions` only says what the plugin would like. What it
   gets is `allowed_actions` in `plugins.json`. `load_folder` and `install` return
   those it asked for and did not get.
-- **Limits.** A plugin has no files, network or environment variables, and at most
-  256 MB of memory. If it crashes or takes too long, that call fails.
+- **Limits.** A plugin has no files, network or environment variables, and limited
+  memory: see `max_memory_mb`. If it crashes, takes too long or needs more memory, that
+  call fails, and its log says why.
 - **Memory.** Each call gets a fresh instance, so calls can run at the same time and
   nothing is remembered; keep state in documents. Actions with `"ephemeral": true`
   instead share an instance, with its memory, with the other ephemeral actions of

@@ -116,6 +116,7 @@ async fn bad_entries_are_skipped() {
             {"path": "x", "internal": "echo"},
             {"internal": "echo", "typo": 1},
             {"internal": "echo", "allowed_actions": ["nonsense"]},
+            {"internal": "echo", "max_memory_mb": 64},
             {"internal": "docs", "config": {"x": 1}},
             {"internal": "echo"},
             {"internal": "echo"}
