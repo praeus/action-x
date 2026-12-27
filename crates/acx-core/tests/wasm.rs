@@ -307,6 +307,48 @@ async fn misbehaving_plugins_fail_alone_and_are_logged() {
 }
 
 #[tokio::test]
+async fn memory_is_limited_as_the_settings_say() {
+    let app = App::new().await;
+    fs::create_dir(app.path("plugins")).unwrap();
+    for name in ["default", "small", "large", "tiny"] {
+        write_probe(&app.path(&format!("plugins/{name}")), name, &["use_memory"]);
+    }
+    write_json(
+        &app.path("plugins/plugins.json"),
+        json!({"plugins": [
+            {"path": "default"},
+            {"path": "small", "max_memory_mb": 32},
+            {"path": "large", "max_memory_mb": 400},
+            {"path": "tiny", "max_memory_mb": 1},
+        ]}),
+    );
+    let app = App::start(app.dir).await;
+    // The binary needs a little itself. The default is that of desktops.
+    for (plugin, mb, fits) in [
+        ("default", 240, true),
+        ("default", 256, false),
+        ("small", 20, true),
+        ("small", 32, false),
+        ("large", 300, true),
+        ("large", 400, false),
+        // Not even enough to start.
+        ("tiny", 0, false),
+    ] {
+        let used = app
+            .exec(&format!("{plugin}/use_memory"), json!({"mb": mb}))
+            .await;
+        if fits {
+            assert_eq!(used.unwrap(), mb, "{plugin}");
+            continue;
+        }
+        assert_plugin_error(used, "crashed");
+    }
+    let log = app.log("small");
+    let expected = "error use_memory: refused more memory than its `max_memory_mb`, 32";
+    assert!(log.contains(expected), "{log}");
+}
+
+#[tokio::test]
 async fn an_endless_action_is_stopped_and_does_not_hold_up_others() {
     // On one thread, so this fails unless the action gives way.
     let app = App::new().await;
@@ -508,7 +550,7 @@ async fn an_installed_plugin_loads_now_and_on_the_next_start() {
             json!({"plugins": [{"odd": 1}]}),
         );
 
-        let with = settings(json!({"config": {"greeting": "Hi"}, "timeout_seconds": 9}));
+        let with = settings(json!({"config": {"greeting": "Hi"}, "timeout_seconds": 9, "max_memory_mb": 48}));
         let info = app.plugins.install(&app.path(from), with).await.unwrap();
         assert_eq!(info.not_granted.len(), 1);
         assert_eq!(app.installed(), ["hello", "plugins.json"], "{from}");
@@ -520,7 +562,7 @@ async fn an_installed_plugin_loads_now_and_on_the_next_start() {
             serde_json::from_slice::<Value>(&list).unwrap(),
             json!({"plugins": [
                 {"odd": 1},
-                {"path": "hello", "allowed_actions": [], "config": {"greeting": "Hi"}, "timeout_seconds": 9}
+                {"path": "hello", "allowed_actions": [], "config": {"greeting": "Hi"}, "timeout_seconds": 9, "max_memory_mb": 48}
             ]})
         );
         let again = app

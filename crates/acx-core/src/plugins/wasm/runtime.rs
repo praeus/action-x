@@ -1,6 +1,7 @@
 //! Running WASM plugins.
 
 use std::collections::HashMap;
+use std::num::NonZeroU64;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -18,7 +19,9 @@ use wasmtime_wasi::{WasiCtx, WasiCtxView, WasiView};
 use self::bindings::action_x::plugin::{host, types};
 use super::folder::PluginFolder;
 use super::log::PluginLog;
-use crate::plugins::{ExecContext, Plugin, PluginAction, PluginConfig};
+use crate::plugins::{
+    ExecContext, Plugin, PluginAction, PluginConfig, DEFAULT_MAX_MEMORY_MB,
+};
 use crate::{Error, Result};
 
 mod bindings {
@@ -33,8 +36,6 @@ mod bindings {
 /// How often running code hands control back, so that it can be stopped and
 /// others get a turn.
 const TICK: Duration = Duration::from_millis(10);
-/// The most memory an instance can have.
-const MAX_MEMORY: usize = 256 << 20;
 
 /// What all WASM plugins share.
 pub struct Runtime {
@@ -84,6 +85,8 @@ pub struct WasmPlugin {
     engine: Engine,
     config: PluginConfig,
     log: Arc<PluginLog>,
+    /// For each instance, in bytes.
+    max_memory: u64,
     /// By name.
     actions: HashMap<String, Target>,
     /// By path.
@@ -129,16 +132,22 @@ impl WasmPlugin {
                 actions,
             },
             log: Arc::new(PluginLog::new(logs.into(), &folder.name)),
+            max_memory: DEFAULT_MAX_MEMORY_MB.get() << 20,
             actions: folder.actions.iter().map(target).collect(),
             binaries,
             kept: Mutex::default(),
         })
     }
 
+    /// Change the most memory that each instance may use.
+    pub fn limit_memory(&mut self, mb: NonZeroU64) {
+        self.max_memory = mb.get().saturating_mul(1 << 20);
+    }
+
     /// `binary` is a key of `binaries`.
     async fn instantiate(&self, binary: &Path) -> wasmtime::Result<Instance> {
-        let mut store = Store::new(&self.engine, State::new(self.log.clone()));
-        store.limiter(|state| &mut state.memory);
+        let mut store = Store::new(&self.engine, State::new(self.log.clone(), self.max_memory));
+        store.limiter(|state| state);
         store.epoch_deadline_async_yield_and_update(1);
         store.set_epoch_deadline(1);
         let plugin = self.binaries[binary].instantiate_async(&mut store).await?;
@@ -254,7 +263,7 @@ struct State {
     /// `None` while no action is running.
     call: Option<Call>,
     log: Arc<PluginLog>,
-    memory: MemoryLimit,
+    memory: Memory,
     wasi: WasiCtx,
     resources: ResourceTable,
 }
@@ -265,7 +274,7 @@ struct Call {
 }
 
 impl State {
-    fn new(log: Arc<PluginLog>) -> Self {
+    fn new(log: Arc<PluginLog>, max_memory: u64) -> Self {
         // No files, network, environment or arguments: WASI gives none unless told
         // to. What the plugin prints goes to its log.
         let wasi = WasiCtx::builder()
@@ -281,10 +290,18 @@ impl State {
         Self {
             call: None,
             log,
-            memory: MemoryLimit::default(),
+            memory: Memory {
+                used: 0,
+                max: max_memory,
+            },
             wasi,
             resources: ResourceTable::new(),
         }
+    }
+
+    /// The running action, for the log.
+    fn action(&self) -> &str {
+        self.call.as_ref().map_or("(starting)", |call| &call.action)
     }
 }
 
@@ -334,8 +351,7 @@ impl host::Host for State {
             host::Level::Warn => "warn",
             host::Level::Error => "error",
         };
-        let action = self.call.as_ref().map_or("(starting)", |call| &call.action);
-        self.log.write(level, action, &message);
+        self.log.write(level, self.action(), &message);
     }
 }
 
@@ -366,24 +382,29 @@ fn app_error(error: types::Error) -> Error {
     kind(message.unwrap_or(&error.message).to_owned())
 }
 
-/// Limits the memory and tables of an instance to [`MAX_MEMORY`] in total.
-#[derive(Default)]
-struct MemoryLimit {
-    used: usize,
+/// The memory of an instance, its tables included, in bytes.
+struct Memory {
+    used: u64,
+    max: u64,
 }
 
-impl MemoryLimit {
+impl State {
     fn grow(&mut self, bytes: usize) -> bool {
-        let used = self.used.saturating_add(bytes);
-        let fits = used <= MAX_MEMORY;
+        let used = self.memory.used.saturating_add(bytes as u64);
+        let fits = used <= self.memory.max;
         if fits {
-            self.used = used;
+            self.memory.used = used;
+        } else {
+            // Most plugins crash without saying why when they get no more.
+            let max = self.memory.max >> 20;
+            let message = format!("refused more memory than its `max_memory_mb`, {max}");
+            self.log.write("error", self.action(), &message);
         }
         fits
     }
 }
 
-impl ResourceLimiter for MemoryLimit {
+impl ResourceLimiter for State {
     fn memory_growing(
         &mut self,
         current: usize,

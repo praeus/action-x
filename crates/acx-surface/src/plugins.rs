@@ -333,11 +333,21 @@ pub struct PluginSettings {
     /// folder has [`DEFAULT_TIMEOUT_SECONDS`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timeout_seconds: Option<NonZeroU64>,
+    /// The most memory, in MB, that each running instance of a plugin loaded from a
+    /// folder may use. Left out, it is [`DEFAULT_MAX_MEMORY_MB`]. It has no effect on
+    /// a plugin written in Rust.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_memory_mb: Option<NonZeroU64>,
 }
 
 /// The time limit of plugins loaded from a folder, unless their settings say
 /// otherwise.
 pub const DEFAULT_TIMEOUT_SECONDS: NonZeroU64 = NonZeroU64::new(120).unwrap();
+
+/// The memory limit of plugins loaded from a folder, unless their settings say
+/// otherwise. Lower on Android, which closes apps that use too much.
+pub const DEFAULT_MAX_MEMORY_MB: NonZeroU64 =
+    NonZeroU64::new(if cfg!(target_os = "android") { 64 } else { 256 }).unwrap();
 
 impl PluginSettings {
     pub fn new(allowed_actions: AllowedActions) -> Self {

@@ -13,7 +13,7 @@ use tokio::sync::Mutex;
 #[cfg(feature = "wasm")]
 use super::wasm::{PluginFolder, Runtime, Staging, WasmPlugin};
 #[cfg(feature = "wasm")]
-use super::DEFAULT_TIMEOUT_SECONDS;
+use super::{DEFAULT_MAX_MEMORY_MB, DEFAULT_TIMEOUT_SECONDS};
 use super::{
     ActionRunner, ExecContext, Plugin, PluginInfo, PluginManager, PluginSettings,
 };
@@ -102,13 +102,14 @@ impl LocalPluginManager {
 impl LocalPluginManager {
     async fn load_wasm(
         &self,
-        plugin: WasmPlugin,
+        mut plugin: WasmPlugin,
         folder: &PluginFolder,
         mut settings: PluginSettings,
     ) -> Result<PluginInfo> {
         settings
             .timeout_seconds
             .get_or_insert(DEFAULT_TIMEOUT_SECONDS);
+        plugin.limit_memory(*settings.max_memory_mb.get_or_insert(DEFAULT_MAX_MEMORY_MB));
         let not_granted = folder.not_granted(&settings.allowed_actions);
         self.load(Arc::new(plugin), settings).await?;
         Ok(PluginInfo {

@@ -49,6 +49,10 @@ impl Guest for Probe {
                     blocks.push(std::hint::black_box(vec![1u8; 16 << 20]));
                 }
             }
+            "use_memory" => {
+                let bytes = (input["mb"].as_u64().unwrap() as usize) << 20;
+                json!(std::hint::black_box(vec![1u8; bytes]).len() >> 20)
+            }
             "file" => json!(std::fs::read_dir("/").is_ok()),
             "network" => {
                 json!(std::net::TcpStream::connect(input["address"].as_str().unwrap()).is_ok())
