@@ -319,6 +319,7 @@ dependencies = [
  "acx-forms",
  "acx-http",
  "jsonschema",
+ "libsql",
  "llama-cpp-2",
  "serde",
  "serde_json",

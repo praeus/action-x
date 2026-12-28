@@ -2,10 +2,17 @@
 //! fill) and reports how often a model gets each step right, and how long it takes.
 //! No action is run.
 //!
-//! `cargo run --release -- <model.gguf>... [--threads N] [--limit N]`
+//! `cargo run --release -- <model.gguf>... [--new] [--old] [--threads N] [--limit N]`
+//!
+//! `--new` uses the requests that the program was not tuned to. `--old` leaves out what
+//! the first round did not have: the other search, the check of values against the
+//! request, and the dates of the coming days.
 
+mod ground;
+mod index;
 mod llm;
 mod schema;
+mod words;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -21,6 +28,7 @@ use llama_cpp_2::llama_backend::LlamaBackend;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
+use index::Index;
 use llm::{Llm, Reply};
 
 /// What the plan proposes to let the LLM use, and the made-up plugins of actions.json.
@@ -30,6 +38,8 @@ const ALLOWED: [&str; 13] = [
 ];
 const CANDIDATES: usize = 5;
 const TODAY: &str = "Monday 2026-12-28";
+const NEXT_DAYS: &str = " Tomorrow is Tuesday 2026-12-29, then Wednesday 2026-12-30, \
+    Thursday 2026-12-31, Friday 2027-01-01, Saturday 2027-01-02 and Sunday 2027-01-03.";
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -58,6 +68,8 @@ struct Outcome {
     chosen_right: bool,
     /// The answer to filling the expected action, whatever was chosen.
     filled: Option<String>,
+    /// The same after the check against the request.
+    checked: Option<String>,
     valid: bool,
     filled_right: bool,
     all_right: bool,
@@ -91,18 +103,25 @@ async fn registry(dir: &Path) -> Arc<dyn ActionManager> {
 }
 
 /// The results of all queries, merged by rank (reciprocal rank fusion).
-async fn search(actions: &dyn ActionManager, queries: &[&str]) -> Vec<Action> {
+async fn search(actions: &dyn ActionManager, index: Option<&Index>, queries: &[&str]) -> Vec<Action> {
     let query = ActionQuery::new()
         .allowed(AllowedActions::parse(ALLOWED).unwrap())
         .match_words(MatchWords::Any)
         .page(0, 20);
     let mut found: Vec<(f64, Action)> = Vec::new();
     for text in queries.iter().filter(|q| !q.trim().is_empty()) {
-        for (rank, hit) in actions.search(text, &query).await.unwrap().items.into_iter().enumerate() {
+        let hits: Vec<Action> = match index {
+            Some(index) => index.search(text).await,
+            None => {
+                let page = actions.search(text, &query).await.unwrap();
+                page.items.into_iter().map(|hit| hit.action).collect()
+            }
+        };
+        for (rank, action) in hits.into_iter().enumerate() {
             let score = 1.0 / (60.0 + rank as f64);
-            match found.iter_mut().find(|(_, a)| id(a) == id(&hit.action)) {
+            match found.iter_mut().find(|(_, a)| id(a) == id(&action)) {
                 Some((total, _)) => *total += score,
-                None => found.push((score, hit.action)),
+                None => found.push((score, action)),
             }
         }
     }
@@ -134,9 +153,9 @@ fn ask_choice(llm: &mut Llm, request: &str, candidates: &[Action]) -> Reply {
     llm.ask(system, &user, &schema::choice(candidates.len()), 4)
 }
 
-fn ask_fill(llm: &mut Llm, request: &str, action: &Action) -> Reply {
+fn ask_fill(llm: &mut Llm, request: &str, action: &Action, days: &str) -> Reply {
     let system = format!(
-        "You fill in the parameters of an action from the user's request. Today is {TODAY}.\n\
+        "You fill in the parameters of an action from the user's request. Today is {TODAY}.{days}\n\
         Reply with {{\"input\": {{...}}}}, using only what the request says. Leave out optional \
         parameters that it does not mention. If it does not give a required parameter, reply \
         with {{\"missing\": [\"name\"]}} instead. Never make up a value."
@@ -176,7 +195,7 @@ fn check(case: &Case, action: &Action, answer: &str) -> (bool, bool) {
     (valid, valid && right && case.missing.is_empty())
 }
 
-async fn run(llm: &mut Llm<'_>, actions: &dyn ActionManager, case: &Case, all: &mut Vec<Reply>) -> Outcome {
+async fn run(llm: &mut Llm<'_>, actions: &dyn ActionManager, index: Option<&Index>, case: &Case, all: &mut Vec<Reply>) -> Outcome {
     let request = case.request.as_str();
     let mut ask = |reply: Reply| {
         let seconds = reply.time.as_secs_f64();
@@ -189,8 +208,8 @@ async fn run(llm: &mut Llm<'_>, actions: &dyn ActionManager, case: &Case, all: &
     let mut texts = vec![request];
     texts.extend(queries.iter().map(String::as_str));
     let has = |found: &[Action]| found.iter().any(|a| Some(id(a)) == case.action);
-    let found_by_words = has(&search(actions, &[request]).await);
-    let candidates = search(actions, &texts).await;
+    let found_by_words = has(&search(actions, index, &[request]).await);
+    let candidates = search(actions, index, &texts).await;
     let (chosen, choice_seconds) = match candidates.is_empty() {
         true => (None, 0.0),
         false => {
@@ -200,11 +219,17 @@ async fn run(llm: &mut Llm<'_>, actions: &dyn ActionManager, case: &Case, all: &
         }
     };
     let chosen_right = chosen == case.action;
-    let (mut filled, mut valid, mut filled_right, mut fill_seconds) = (None, true, true, 0.0);
+    let (mut filled, mut checked, mut valid, mut filled_right, mut fill_seconds) = (None, None, true, true, 0.0);
     if let Some((namespace, name)) = case.action.as_ref().and_then(|a| a.split_once('/')) {
         let action = actions.get(namespace, name).await.unwrap().expect("the expected action exists");
-        let (text, seconds) = ask(ask_fill(llm, request, &action));
-        (valid, filled_right) = check(case, &action, &text);
+        let days = if index.is_some() { NEXT_DAYS } else { "" };
+        let (text, seconds) = ask(ask_fill(llm, request, &action, days));
+        let answer = match (index, serde_json::from_str(&text)) {
+            (Some(_), Ok(answer)) => ground::check(request, &action, &answer).to_string(),
+            _ => text.clone(),
+        };
+        (valid, filled_right) = check(case, &action, &answer);
+        checked = Some(answer);
         (filled, fill_seconds) = (Some(text), seconds);
     }
     Outcome {
@@ -218,6 +243,7 @@ async fn run(llm: &mut Llm<'_>, actions: &dyn ActionManager, case: &Case, all: &
         chosen,
         chosen_right,
         filled,
+        checked,
         valid,
         filled_right,
         seconds: [query_seconds, choice_seconds, fill_seconds],
@@ -256,6 +282,7 @@ fn report(outcomes: &[Outcome], cases: &[Case], replies: &[Reply]) -> Value {
         "right values, given the right action": count(&complete, &|o| o.filled_right),
         "valid input": count(&real, &|o| o.valid),
         "noticed a missing value": count(&|_, c| !c.missing.is_empty(), &|o| o.filled_right),
+        "wrongly said a value is missing": count(&complete, &|o| o.checked.as_deref().is_some_and(|c| c.starts_with("{\"missing"))),
         "all right, start to end": count(&|_, _| true, &|o| o.all_right),
         "seconds": { "search prompts": step(0), "choose": step(1), "fill": step(2),
                      "total": { "median": percentile(total.clone(), 0.5), "p90": percentile(total, 0.9) } },
@@ -272,33 +299,50 @@ async fn main() {
     // As the app does: half the logical CPUs, from 1 to 8.
     let cpus = std::thread::available_parallelism().map_or(8, |n| n.get());
     let mut threads = (cpus / 2).clamp(1, 8) as i32;
+    let (mut new, mut old) = (false, false);
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         let mut number = || args.next().and_then(|n| n.parse::<usize>().ok()).expect("a number");
         match arg.as_str() {
             "--threads" => threads = number() as i32,
+            "--new" => new = true,
+            "--old" => old = true,
             "--limit" => limit = number(),
             _ => models.push(arg.into()),
         }
     }
     assert!(!models.is_empty(), "name one or more GGUF files");
 
-    let cases: Vec<Case> = serde_json::from_str(include_str!("../requests.json")).unwrap();
+    let cases: Vec<Case> = serde_json::from_str(match new {
+        true => include_str!("../requests-new.json"),
+        false => include_str!("../requests.json"),
+    })
+    .unwrap();
     let cases = &cases[..cases.len().min(limit)];
     let dir = tempfile::tempdir().unwrap();
     let actions = registry(dir.path()).await;
+    let index = match old {
+        true => None,
+        false => {
+            let query = ActionQuery::new().allowed(AllowedActions::parse(ALLOWED).unwrap()).page(0, 200);
+            Some(Index::new(actions.list(&query).await.unwrap().items).await)
+        }
+    };
     let mut backend = LlamaBackend::init().unwrap();
     backend.void_logs();
     let results = Path::new(env!("CARGO_MANIFEST_DIR")).join("results");
     std::fs::create_dir_all(&results).unwrap();
 
     for path in &models {
-        let name = path.file_stem().unwrap().to_string_lossy().into_owned();
+        let name = path.file_stem().unwrap().to_string_lossy();
+        let set = if new { "new" } else { "first" };
+        let version = if old { "old" } else { "improved" };
+        let name = format!("{name}.{set}-requests.{version}");
         let model = llm::load(&backend, path);
         let mut llm = Llm::new(&backend, &model, threads);
         let (mut outcomes, mut replies) = (Vec::new(), Vec::new());
         for (n, case) in cases.iter().enumerate() {
-            let outcome = run(&mut llm, &*actions, case, &mut replies).await;
+            let outcome = run(&mut llm, &*actions, index.as_ref(), case, &mut replies).await;
             eprintln!("{name} {}/{} {} {}", n + 1, cases.len(), if outcome.all_right { "ok" } else { "--" }, case.request);
             outcomes.push(outcome);
         }
