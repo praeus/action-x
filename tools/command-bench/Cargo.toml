@@ -1,0 +1,27 @@
+[package]
+name = "command-bench"
+description = "Measures how well a local model turns requests into actions"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+publish = false
+
+# Its own workspace, because it turns on a feature of llama-cpp-2 that the app does
+# not use yet.
+[workspace]
+
+[dependencies]
+acx-browser = { path = "../../crates/acx-browser" }
+acx-core = { path = "../../crates/acx-core", default-features = false }
+acx-env = { path = "../../crates/acx-env" }
+acx-forms = { path = "../../crates/acx-forms" }
+acx-http = { path = "../../crates/acx-http" }
+jsonschema = { version = "0.66", default-features = false }
+llama-cpp-2 = { version = "=0.1.161", default-features = false, features = ["common"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tempfile = "3"
+tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
+
+[profile.dev.package.llama-cpp-sys-2]
+opt-level = 3
