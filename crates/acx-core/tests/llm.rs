@@ -18,7 +18,7 @@ use tokio::sync::OnceCell;
 /// The smaller of the default models, on every platform.
 fn small_model() -> LlmConfig {
     let mut config = LlmConfig::new(common::model_dir());
-    config.model = LlmConfig::small_model();
+    config.model = Some(LlmConfig::small_model());
     config
 }
 
@@ -53,7 +53,7 @@ async fn ready_llm() -> Arc<LocalLLMManager> {
 async fn failed_download_is_reported() {
     let dir = tempfile::tempdir().unwrap();
     let mut config = LlmConfig::new(dir.path());
-    config.model = ModelFile::new(common::DEAD_URL, "missing.gguf");
+    config.model = Some(ModelFile::new(common::DEAD_URL, "missing.gguf"));
     let llm = LocalLLMManager::start(config);
 
     assert!(matches!(
@@ -74,7 +74,7 @@ async fn corrupt_model_file_is_reported() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("bad.gguf"), b"definitely not gguf").unwrap();
     let mut config = LlmConfig::new(dir.path());
-    config.model = ModelFile::new(common::DEAD_URL, "bad.gguf");
+    config.model = Some(ModelFile::new(common::DEAD_URL, "bad.gguf"));
     let llm = LocalLLMManager::start(config);
     match llm.wait_ready().await {
         Err(Error::ModelUnavailable(msg)) => assert!(msg.contains("bad.gguf"), "{msg}"),

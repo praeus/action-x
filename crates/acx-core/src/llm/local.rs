@@ -1,19 +1,20 @@
 //! [`LLMManager`] on llama.cpp.
 //!
 //! A tokio task owns the model. On start it downloads the GGUF file if it is
-//! missing and loads it, both off the async runtime. Requests are queued on a
-//! channel and the task runs them one at a time on the blocking pool, which
-//! keeps the (large) model in memory once and serializes access to it.
+//! missing. A thread of the blocking pool then loads it and runs the requests, which
+//! are queued on a channel, one at a time. That keeps the (large) model in memory
+//! once, serializes access to it, and lets all requests share one context.
 
 use std::num::NonZeroU32;
-use std::path::PathBuf;
-use std::sync::{Arc, OnceLock};
+use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 use async_trait::async_trait;
 use llama_cpp_2::context::params::LlamaContextParams;
+use llama_cpp_2::context::LlamaContext;
 use llama_cpp_2::llama_backend::LlamaBackend;
 use llama_cpp_2::llama_batch::LlamaBatch;
-use llama_cpp_2::model::params::LlamaModelParams;
 use llama_cpp_2::model::{LlamaChatMessage, LlamaChatTemplate, LlamaModel};
 use llama_cpp_2::sampling::LlamaSampler;
 use llama_cpp_2::token::data::LlamaTokenData;
@@ -23,6 +24,7 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::{mpsc, watch};
 use tokio_stream::wrappers::ReceiverStream;
 
+use super::device::{self, GraphicsCard};
 use super::grammar;
 use super::{GenerateOptions, LLMManager, TokenStream};
 use crate::models::{ensure_files, wait_ready};
@@ -35,8 +37,10 @@ const BATCH: usize = 512;
 pub struct LlmConfig {
     /// Where model files are kept (and downloaded to).
     pub model_dir: PathBuf,
-    /// The GGUF model.
-    pub model: ModelFile,
+    /// The GGUF model. `None` picks one of the default models: the
+    /// [`large_model`](Self::large_model) if there is a graphics card with room for it,
+    /// else the [`default_model`](Self::default_model).
+    pub model: Option<ModelFile>,
     /// Context window in tokens (prompt + response). Capped at what the model
     /// was trained for.
     pub context_size: u32,
@@ -44,9 +48,13 @@ pub struct LlmConfig {
     /// logical CPU makes llama.cpp's spinning thread pool fight the rest of
     /// the system: on an 8-thread laptop that was 100x slower than 4 threads.
     pub threads: Option<i32>,
-    /// Layers to offload to the GPU, for builds with a GPU backend.
-    pub gpu_layers: u32,
+    /// Layers to run on the graphics card, for builds with the feature `vulkan`.
+    /// `None` runs all of them there if they fit in its free memory, else none.
+    pub gpu_layers: Option<u32>,
 }
+
+/// About how many bytes [`LlmConfig::large_model`] has.
+const LARGE_MODEL_SIZE: u64 = 5_700_000_000;
 
 impl LlmConfig {
     /// Qwen3.5 4B (Q4_K_M, ~2.7 GB) on desktop. On Android Qwen2.5 0.5B Instruct
@@ -63,6 +71,15 @@ impl LlmConfig {
         }
     }
 
+    /// Qwen3.5 9B (Q4_K_M, ~5.7 GB). It picks the right action more often than the 4B,
+    /// but takes some 10 seconds per request without a graphics card.
+    pub fn large_model() -> ModelFile {
+        ModelFile::new(
+            "https://huggingface.co/unsloth/Qwen3.5-9B-GGUF/resolve/main/Qwen3.5-9B-Q4_K_M.gguf",
+            "Qwen3.5-9B-Q4_K_M.gguf",
+        )
+    }
+
     /// Qwen2.5 0.5B Instruct (Q4_K_M, ~490 MB).
     pub fn small_model() -> ModelFile {
         ModelFile::new(
@@ -74,10 +91,10 @@ impl LlmConfig {
     pub fn new(model_dir: impl Into<PathBuf>) -> Self {
         Self {
             model_dir: model_dir.into(),
-            model: Self::default_model(),
+            model: None,
             context_size: 4096,
             threads: None,
-            gpu_layers: 0,
+            gpu_layers: None,
         }
     }
 
@@ -150,60 +167,117 @@ fn backend() -> &'static LlamaBackend {
 async fn run(
     config: LlmConfig,
     status: watch::Sender<ModelStatus>,
-    mut requests: mpsc::Receiver<Request>,
+    requests: mpsc::Receiver<Request>,
 ) {
-    let model = match load(&config, &status).await {
-        Ok(model) => {
-            status.send_replace(ModelStatus::Ready);
-            Ok(Arc::new(model))
-        }
-        Err(e) => {
-            tracing::error!("llm failed to load: {e}");
-            status.send_replace(ModelStatus::Failed {
-                error: e.to_string(),
-            });
-            Err(e.to_string())
-        }
-    };
-    let config = Arc::new(config);
-    while let Some(request) = requests.recv().await {
-        match &model {
+    let path = find_model(&config, &status).await;
+    let served = tokio::task::spawn_blocking(move || {
+        let loaded = path.and_then(|path| {
+            status.send_replace(ModelStatus::Loading);
+            load(&config, &path)
+        });
+        match loaded {
             Ok(model) => {
-                let (model, config) = (model.clone(), config.clone());
-                // Await each generation before taking the next request.
-                let _ = tokio::task::spawn_blocking(move || {
-                    let out = request.out.clone();
-                    if let Err(e) = generate(&model, &config, request) {
-                        let _ = out.blocking_send(Err(e));
-                    }
-                })
-                .await;
+                status.send_replace(ModelStatus::Ready);
+                serve(&model, &config, requests);
             }
             Err(e) => {
-                let _ = request
-                    .out
-                    .send(Err(Error::ModelUnavailable(e.clone())))
-                    .await;
+                tracing::error!("llm failed to load: {e}");
+                let error = e.to_string();
+                status.send_replace(ModelStatus::Failed { error: error.clone() });
+                refuse(&error, requests);
             }
+        }
+    });
+    if let Err(e) = served.await {
+        tracing::error!("llm stopped: {e}");
+    }
+}
+
+/// The path of the model file, which is downloaded if it is missing.
+async fn find_model(config: &LlmConfig, status: &watch::Sender<ModelStatus>) -> Result<PathBuf> {
+    let model = match &config.model {
+        Some(model) => model.clone(),
+        // Starting the graphics driver takes a while.
+        None => tokio::task::spawn_blocking(pick_model).await.map_err(llm_err)?,
+    };
+    let paths = ensure_files(&[model], &config.model_dir, status).await?;
+    Ok(paths.into_iter().next().expect("one path for one file"))
+}
+
+fn pick_model() -> ModelFile {
+    backend();
+    match GraphicsCard::find() {
+        Some(card) if card.has_room_for(LARGE_MODEL_SIZE) => LlmConfig::large_model(),
+        _ => LlmConfig::default_model(),
+    }
+}
+
+fn load(config: &LlmConfig, path: &Path) -> Result<LlamaModel> {
+    backend();
+    let size = std::fs::metadata(path)?.len();
+    let card = GraphicsCard::find().filter(|card| match config.gpu_layers {
+        Some(layers) => layers > 0,
+        None => card.has_room_for(size),
+    });
+    let load_on = |card: Option<&GraphicsCard>| {
+        let place = card.map_or("the processor", |card| &card.name);
+        tracing::info!("loading {} on {place}", path.display());
+        let params = device::params(card, config.gpu_layers)?;
+        let model = LlamaModel::load_from_file(backend(), path, &params)
+            .map_err(|e| Error::Llm(format!("loading {}: {e}", path.display())))?;
+        if card.is_some() {
+            new_context(&model, config)?; // needs graphics memory as well
+        }
+        Ok(model)
+    };
+    match load_on(card.as_ref()) {
+        // Another program may have taken the memory.
+        Err(e) if card.is_some() && config.gpu_layers.is_none() => {
+            tracing::warn!("the graphics card cannot be used: {e}");
+            load_on(None)
+        }
+        loaded => loaded,
+    }
+}
+
+fn new_context<'m>(model: &'m LlamaModel, config: &LlmConfig) -> Result<LlamaContext<'m>> {
+    let threads = config.threads();
+    let params = LlamaContextParams::default()
+        .with_n_ctx(NonZeroU32::new(context_size(model, config)))
+        .with_n_batch(BATCH as u32)
+        .with_n_threads(threads)
+        .with_n_threads_batch(threads);
+    model.new_context(backend(), params).map_err(llm_err)
+}
+
+fn context_size(model: &LlamaModel, config: &LlmConfig) -> u32 {
+    config.context_size.min(model.n_ctx_train()).max(64)
+}
+
+/// Run requests until no more can come.
+fn serve(model: &LlamaModel, config: &LlmConfig, mut requests: mpsc::Receiver<Request>) {
+    // Making a context takes a good part of a second on a graphics card, so it is kept.
+    // After an error or a panic it is gone, and the next request makes a new one.
+    let mut context = None;
+    while let Some(request) = requests.blocking_recv() {
+        let out = request.out.clone();
+        let run = AssertUnwindSafe(|| generate(model, config, &mut context, request));
+        let result = catch_unwind(run)
+            .unwrap_or_else(|_| Err(Error::Llm("the model stopped unexpectedly".into())));
+        if let Err(e) = result {
+            let _ = out.blocking_send(Err(e));
         }
     }
 }
 
-async fn load(config: &LlmConfig, status: &watch::Sender<ModelStatus>) -> Result<LlamaModel> {
-    let paths = ensure_files(std::slice::from_ref(&config.model), &config.model_dir, status).await?;
-    status.send_replace(ModelStatus::Loading);
-    let path = paths.into_iter().next().unwrap();
-    let gpu_layers = config.gpu_layers;
-    tokio::task::spawn_blocking(move || {
-        let params = LlamaModelParams::default().with_n_gpu_layers(gpu_layers);
-        LlamaModel::load_from_file(backend(), &path, &params)
-            .map_err(|e| Error::Llm(format!("loading {}: {e}", path.display())))
-    })
-    .await
-    .map_err(|e| Error::Llm(e.to_string()))?
+/// Answer every request with the reason why there is no model.
+fn refuse(error: &str, mut requests: mpsc::Receiver<Request>) {
+    while let Some(request) = requests.blocking_recv() {
+        let _ = request.out.blocking_send(Err(Error::ModelUnavailable(error.to_owned())));
+    }
 }
 
-fn llm_err(e: impl std::fmt::Display) -> Error {
+pub(super) fn llm_err(e: impl std::fmt::Display) -> Error {
     Error::Llm(e.to_string())
 }
 
@@ -325,8 +399,14 @@ fn rand_seed() -> u32 {
 }
 
 /// Run one generation, sending text pieces to `request.out` as they decode.
-/// Stops early if the receiver is dropped.
-fn generate(model: &LlamaModel, config: &LlmConfig, request: Request) -> Result<()> {
+/// Stops early if the receiver is dropped. Takes the context if there is one, and
+/// leaves it for the next request unless this one fails.
+fn generate<'m>(
+    model: &'m LlamaModel,
+    config: &LlmConfig,
+    context: &mut Option<LlamaContext<'m>>,
+    request: Request,
+) -> Result<()> {
     let Request {
         prompt,
         options,
@@ -339,7 +419,7 @@ fn generate(model: &LlamaModel, config: &LlmConfig, request: Request) -> Result<
         return Err(Error::InvalidArgument("prompt is empty".into()));
     }
 
-    let n_ctx = config.context_size.min(model.n_ctx_train()).max(64);
+    let n_ctx = context_size(model, config);
     if tokens.len() as u32 >= n_ctx {
         return Err(Error::InvalidArgument(format!(
             "prompt is {} tokens; the context holds {n_ctx}",
@@ -349,13 +429,13 @@ fn generate(model: &LlamaModel, config: &LlmConfig, request: Request) -> Result<
     let max_tokens = options.max_tokens.min(n_ctx - tokens.len() as u32);
     let mut picker = Picker::new(model, &options)?;
 
-    let threads = config.threads();
-    let params = LlamaContextParams::default()
-        .with_n_ctx(NonZeroU32::new(n_ctx))
-        .with_n_batch(BATCH as u32)
-        .with_n_threads(threads)
-        .with_n_threads_batch(threads);
-    let mut ctx = model.new_context(backend(), params).map_err(llm_err)?;
+    let mut ctx = match context.take() {
+        Some(mut ctx) => {
+            ctx.clear_kv_cache();
+            ctx
+        }
+        None => new_context(model, config)?,
+    };
 
     // Feed the prompt in batches; only the last token needs logits.
     let mut batch = LlamaBatch::new(BATCH, 1);
@@ -383,6 +463,7 @@ fn generate(model: &LlamaModel, config: &LlmConfig, request: Request) -> Result<
         picker.accept(token);
         let piece = utf8.push(&vocab.token_to_piece(token, false, None));
         if !piece.is_empty() && out.blocking_send(Ok(piece)).is_err() {
+            *context = Some(ctx);
             return Ok(()); // the caller stopped listening
         }
         batch.clear();
@@ -390,6 +471,7 @@ fn generate(model: &LlamaModel, config: &LlmConfig, request: Request) -> Result<
         pos += 1;
         ctx.decode(&mut batch).map_err(llm_err)?;
     }
+    *context = Some(ctx);
     let rest = utf8.finish();
     if !rest.is_empty() {
         let _ = out.blocking_send(Ok(rest));

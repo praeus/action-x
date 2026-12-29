@@ -264,9 +264,9 @@ async fn run(llm: &mut Llm<'_>, actions: &dyn ActionManager, index: Option<&Inde
 /// Run the requests through the app's own code.
 async fn run_app(path: &Path, cases: &[Case], actions: Arc<dyn ActionManager>, plugins: Arc<LocalPluginManager>, threads: i32, gpu_layers: u32) -> Value {
     let mut config = LlmConfig::new(path.parent().unwrap());
-    config.model = ModelFile::new("", path.file_name().unwrap().to_string_lossy());
+    config.model = Some(ModelFile::new("", path.file_name().unwrap().to_string_lossy()));
     config.threads = Some(threads);
-    config.gpu_layers = gpu_layers;
+    config.gpu_layers = Some(gpu_layers);
     let llm = Arc::new(LocalLLMManager::start(config));
     llm.wait_ready().await.expect("the model loads");
     let today = chrono::NaiveDate::from_ymd_opt(2026, 12, 28).unwrap();

@@ -11,6 +11,10 @@ license.workspace = true
 name = "action_x_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
+[features]
+# See "Building" in the README.
+vulkan = ["acx-core/vulkan"]
+
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 
