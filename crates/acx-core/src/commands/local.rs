@@ -35,19 +35,12 @@ pub struct LocalCommandManager {
     today: Option<NaiveDate>,
 }
 
-#[derive(Deserialize)]
-#[serde(untagged)]
-enum Choice {
-    Number(usize),
-    #[allow(dead_code)] // `"none"`
-    Nothing(String),
-}
-
 /// See [`prompts::input`].
 #[derive(Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum Filled {
     Input(Map<String, Value>),
+    #[allow(dead_code)] // the names
     Missing(Vec<String>),
 }
 
@@ -107,37 +100,34 @@ impl LocalCommandManager {
         if from.is_empty() {
             return Ok(None);
         }
-        Ok(match self.ask(prompts::choice(request, &from)).await? {
-            Choice::Number(n) if (1..=from.len()).contains(&n) => Some(from.swap_remove(n - 1)),
-            _ => None,
-        })
+        let (prompt, options) = prompts::choice(request, &from);
+        let answer = self.llm.prompt(&prompt, options).await?;
+        let number: Option<usize> = answer.trim().parse().ok();
+        Ok(number
+            .filter(|n| (1..=from.len()).contains(n))
+            .map(|n| from.swap_remove(n - 1)))
     }
 
     /// Fill in the parameters of an action.
     async fn fill(&self, request: &str, action: Action, today: NaiveDate) -> Result<Proposal> {
         let schema = &action.spec.input_schema;
-        let mut missing = Vec::new();
         let mut input = match self.input(request, &action, schema, today).await? {
             Filled::Input(input) => input,
-            Filled::Missing(names) => {
-                missing = names;
-                // The request may still give the other parameters.
-                let rest = prompts::without_parameters(schema, &missing);
-                match self.input(request, &action, &rest, today).await? {
+            // Models also say this when only some are missing, or none. So have it fill in
+            // what it can: what it makes up is found below.
+            Filled::Missing(_) => {
+                let optional = prompts::all_optional(schema);
+                match self.input(request, &action, &optional, today).await? {
                     Filled::Input(input) => input,
-                    Filled::Missing(names) => {
-                        missing.extend(names);
-                        Map::new()
-                    }
+                    Filled::Missing(_) => Map::new(),
                 }
             }
         };
-        missing.extend(ground::remove_made_up(request, &action, &mut input));
-        // In the order of the schema, each once.
+        ground::remove_made_up(request, &action, &mut input);
         let required = schema["required"].as_array().into_iter().flatten();
-        let required = required.filter_map(Value::as_str);
         let missing = required
-            .filter(|name| missing.iter().any(|m| m == name))
+            .filter_map(Value::as_str)
+            .filter(|name| !input.contains_key(*name))
             .map(str::to_owned)
             .collect();
         Ok(Proposal {

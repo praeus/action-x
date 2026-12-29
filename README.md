@@ -395,7 +395,7 @@ See [SECURITY.md](SECURITY.md) for the known gaps.
 `prompt(text, options) -> String` and `prompt_stream(text, options) ->
 Stream<String>` (dropping the stream stops generation). `GenerateOptions` has
 system prompt, max tokens, temperature/top-k/top-p, seed, `raw` to skip the
-chat template, and `json_schema`. On start a tokio task downloads the model if needed
+chat template, and `json_schema` or `choices`. On start a tokio task downloads the model if needed
 (on desktop Qwen3.5-4B Q4_K_M, ~2.7 GB, which needs about 4.5 GB of memory; on Android
 Qwen2.5-0.5B-Instruct Q4_K_M, ~490 MB), loads it on the blocking pool, then
 serves queued requests one at a time. `status()` reports
@@ -405,7 +405,7 @@ before the model is ready wait for it.
 With `json_schema`, the answer is JSON that follows the schema. The schema becomes a GBNF
 grammar, and only tokens that it allows are generated. Limits on numbers, formats other
 than dates and times, and all but simple patterns are not enforced, so validate the
-answer. Models that can think before they answer are told not to.
+answer. With `choices` it is one of the given texts. Models that can think before they answer are told not to.
 
 ### CommandManager
 
@@ -419,8 +419,8 @@ filled in what is missing and has confirmed, pass the action to
 2. ActionManager searches for those and for the request itself, among the actions that
    the assistant may use. The results are merged by rank, and the best five kept.
 3. The LLM picks one of them, or none.
-4. The LLM fills in the parameters, following the action's input schema, or names those
-   that are missing. Input that does not satisfy the schema is asked for once more.
+4. The LLM fills in the parameters, following the action's input schema. If it says that
+   required ones are missing, it is asked for those that it can fill in. Input that does not satisfy the schema is asked for once more.
 5. Values that share no word with the request were made up. Optional ones are dropped,
    and required ones count as missing.
 

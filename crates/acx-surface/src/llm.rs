@@ -34,6 +34,8 @@ pub struct GenerateOptions {
     /// not enforced, so validate the answer too. Generation fails if the JSON does
     /// not fit in `max_tokens`.
     pub json_schema: Option<Value>,
+    /// Only generate one of these texts, as it is. Not together with `json_schema`.
+    pub choices: Vec<String>,
 }
 
 impl Default for GenerateOptions {
@@ -47,6 +49,7 @@ impl Default for GenerateOptions {
             seed: None,
             raw: false,
             json_schema: None,
+            choices: Vec::new(),
         }
     }
 }
@@ -72,6 +75,11 @@ impl GenerateOptions {
 
     pub fn json_schema(mut self, schema: Value) -> Self {
         self.json_schema = Some(schema);
+        self
+    }
+
+    pub fn choices(mut self, choices: impl IntoIterator<Item = String>) -> Self {
+        self.choices = choices.into_iter().collect();
         self
     }
 }

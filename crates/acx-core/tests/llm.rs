@@ -261,6 +261,11 @@ fn answers_follow_a_json_schema() {
             assert!(answer["continent"].is_string(), "{answer}");
         }
 
+        let choices = ["Paris", "Rome", "none"].map(str::to_owned);
+        let options = GenerateOptions::deterministic().choices(choices);
+        let question = "Which of these is in France: Paris or Rome?";
+        assert_eq!(llm.prompt(question, options).await.unwrap(), "Paris");
+
         let options = GenerateOptions::deterministic().json_schema(schema).max_tokens(3);
         let error = llm.prompt("Where is Paris?", options).await.unwrap_err();
         assert!(error.to_string().contains("3 tokens"), "{error}");

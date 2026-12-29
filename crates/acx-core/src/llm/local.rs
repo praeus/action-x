@@ -240,13 +240,19 @@ struct Picker {
 
 impl Picker {
     fn new(model: &LlamaModel, options: &GenerateOptions) -> Result<Self> {
-        let grammar = match &options.json_schema {
-            Some(schema) => {
-                let grammar = grammar::from_schema(schema)?;
-                Some(LlamaSampler::grammar(model, &grammar, "root").map_err(llm_err)?)
+        let grammar = match (&options.json_schema, options.choices.as_slice()) {
+            (None, []) => None,
+            (Some(schema), []) => Some(grammar::from_schema(schema)?),
+            (None, choices) => Some(grammar::from_choices(choices)?),
+            (Some(_), _) => {
+                return Err(Error::InvalidArgument(
+                    "`json_schema` and `choices` exclude each other".into(),
+                ))
             }
-            None => None,
         };
+        let grammar = grammar
+            .map(|grammar| LlamaSampler::grammar(model, &grammar, "root").map_err(llm_err))
+            .transpose()?;
         Ok(Self {
             sampler: sampler(options),
             grammar,
@@ -388,9 +394,9 @@ fn generate(model: &LlamaModel, config: &LlmConfig, request: Request) -> Result<
     if !rest.is_empty() {
         let _ = out.blocking_send(Ok(rest));
     }
-    if options.json_schema.is_some() && !finished {
+    if picker.grammar.is_some() && !finished {
         return Err(Error::Llm(format!(
-            "the JSON did not fit in {max_tokens} tokens"
+            "the answer did not fit in {max_tokens} tokens"
         )));
     }
     Ok(())

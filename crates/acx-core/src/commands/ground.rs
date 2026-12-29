@@ -13,17 +13,12 @@ const WHEN_OR_HOW_MANY: &str = "one two three four five six seven eight nine ten
     year monday tuesday wednesday thursday friday saturday sunday january february march april \
     may june july august september october november december christmas easter";
 
-/// Remove the values that the request does not give, and return the names of those that
-/// the action requires.
+/// Remove the values that the request does not give.
 ///
 /// A value counts as given if it shares a word with the request that the action's own
 /// name and description do not have. Numbers only need some number or time in the
 /// request. Choices, flags and nested values are not checked.
-pub fn remove_made_up(
-    request: &str,
-    action: &Action,
-    input: &mut Map<String, Value>,
-) -> Vec<String> {
+pub fn remove_made_up(request: &str, action: &Action, input: &mut Map<String, Value>) {
     let schema = &action.spec.input_schema;
     let required = |name: &str| {
         let names = schema["required"].as_array();
@@ -86,8 +81,6 @@ pub fn remove_made_up(
     }
 
     input.retain(|name, _| !made_up.contains(name));
-    made_up.retain(|name| required(name));
-    made_up
 }
 
 /// A text that the model gave as a value.
@@ -188,15 +181,15 @@ mod tests {
         }
     }
 
-    /// What is left of the input, and what is missing.
-    fn check(request: &str, id: &str, input: Value) -> (Value, Vec<String>) {
+    /// What is left of the input.
+    fn check(request: &str, id: &str, input: Value) -> Value {
         let mut input = input.as_object().unwrap().clone();
-        let missing = remove_made_up(request, &action(id), &mut input);
-        (input.into(), missing)
+        remove_made_up(request, &action(id), &mut input);
+        input.into()
     }
 
     #[test]
-    fn required_values_that_were_made_up_are_missing() {
+    fn required_values_that_were_made_up_are_removed() {
         for (request, id, input, missing) in [
             (
                 "Send an email to Karen",
@@ -218,9 +211,11 @@ mod tests {
                 "subreddit",
             ),
         ] {
-            let (left, found) = check(request, id, input);
-            assert_eq!(found, [missing], "{request}");
-            assert!(left.get(missing).is_none(), "{request}: {left}");
+            let left = check(request, id, input);
+            let required = &action(id).spec.input_schema["required"];
+            let gone = required.as_array().unwrap().iter();
+            let gone: Vec<_> = gone.filter(|name| left.get(name.as_str().unwrap()).is_none()).collect();
+            assert_eq!(gone, [missing], "{request}: {left}");
         }
     }
 
@@ -255,7 +250,7 @@ mod tests {
                 json!({"text": "garage sale this weekend", "audience": "public"}),
             ),
         ] {
-            assert_eq!(check(request, id, input.clone()), (input, vec![]), "{request}");
+            assert_eq!(check(request, id, input.clone()), input, "{request}");
         }
     }
 
@@ -264,6 +259,6 @@ mod tests {
         let input = json!({"to": "Maria", "body": "The package arrived", "subject": "Good news"});
         let request = "Send an email to Maria saying the package arrived";
         let left = json!({"to": "Maria", "body": "The package arrived"});
-        assert_eq!(check(request, "gmail/send_mail", input), (left, vec![]));
+        assert_eq!(check(request, "gmail/send_mail", input), left);
     }
 }

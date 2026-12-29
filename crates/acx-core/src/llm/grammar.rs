@@ -55,6 +55,17 @@ pub fn from_schema(schema: &Value) -> Result<String> {
     Ok(grammar)
 }
 
+/// The grammar of one of these texts.
+pub fn from_choices(choices: &[String]) -> Result<String> {
+    if choices.iter().any(|choice| choice.contains(char::is_control)) {
+        return Err(Error::InvalidArgument(
+            "choices cannot have line breaks or other control characters".into(),
+        ));
+    }
+    let choices: Vec<_> = choices.iter().map(|choice| literal(choice)).collect();
+    Ok(format!("root ::= {}\n", choices.join(" | ")))
+}
+
 struct Converter<'a> {
     root: &'a Value,
     /// Named `r0`, `r1` and so on.
@@ -462,6 +473,13 @@ r5 ::= "{" space r0 r4 "}" space
         let grammar = rules(json!({ "enum": [1, "none", "say \"hi\"\n", null] }));
         let expected = r#"r0 ::= "1" space | "\"none\"" space | "\"say \\\"hi\\\"\\n\"" space | "null" space"#;
         assert!(grammar.contains(expected), "{grammar}");
+    }
+
+    #[test]
+    fn plain_choices_have_no_quotes() {
+        let grammar = from_choices(&["1".into(), "none".into()]).unwrap();
+        assert_eq!(grammar, "root ::= \"1\" | \"none\"\n");
+        assert!(from_choices(&["a\nb".into()]).is_err());
     }
 
     #[test]

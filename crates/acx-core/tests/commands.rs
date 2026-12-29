@@ -83,7 +83,10 @@ async fn commands(allowed: &[&str], answers: &[Value]) -> (LocalCommandManager, 
     };
     plugins.set_assistant(settings).await.unwrap();
     let llm = Arc::new(Script::default());
-    let answers = answers.iter().map(|answer| Ok(answer.to_string()));
+    // Texts are for answers that are no JSON.
+    let answers = answers.iter().map(|answer| {
+        Ok(answer.as_str().map_or_else(|| answer.to_string(), str::to_owned))
+    });
     llm.answers.lock().unwrap().extend(answers);
     (LocalCommandManager::new(actions, plugins, llm.clone()), llm)
 }
@@ -113,7 +116,7 @@ async fn a_request_becomes_an_action_with_its_input() {
     for (prompt, options) in &*asked {
         assert!(prompt.contains(request), "{prompt}");
         assert_eq!(options.temperature, 0.0);
-        assert!(options.json_schema.is_some());
+        assert!(options.json_schema.is_some() || !options.choices.is_empty());
     }
     assert!(asked[1].0.contains("1. gmail/send_mail: Send an email"), "{}", asked[1].0);
 }
@@ -138,19 +141,19 @@ async fn nothing_is_chosen_when_nothing_is_found() {
 #[tokio::test]
 async fn missing_parameters_are_named_and_the_others_kept() {
     let request = "Email Karen";
-    // The model says so itself, and is asked for the rest.
+    // The model says so itself, and is asked for what it can fill in.
     let answers = [
         queries(),
         json!(1),
-        json!({"missing": ["body"]}),
+        json!({"missing": ["to", "body"]}),
         json!({"input": {"to": "Karen"}}),
     ];
     let (with_missing, llm) = commands(&["gmail/*"], &answers).await;
     let proposal = with_missing.propose(request).await.unwrap().unwrap();
     assert_eq!(json!(proposal.input), json!({"to": "Karen"}));
     assert_eq!(proposal.missing, ["body"]);
-    let rest = &llm.asked.lock().unwrap()[3].0;
-    assert!(!rest.contains("body"), "{rest}");
+    let schema = llm.asked.lock().unwrap()[3].1.json_schema.clone().unwrap();
+    assert_eq!(schema["oneOf"].as_array().unwrap().len(), 1, "{schema}");
 
     // The model makes something up.
     let made_up = json!({"input": {"to": "Karen", "body": "Hope you are well!"}});

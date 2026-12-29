@@ -31,10 +31,11 @@ pub fn queries(request: &str) -> Question {
     question(system, request.to_owned(), schema, 100)
 }
 
-/// Asks for the number of one of the actions, from 1, or `"none"`.
+/// Asks for the number of one of the actions, from 1, or `none`. This is no JSON: held to
+/// `"none"` with its quotes, models that mean `none` often pick a number instead.
 pub fn choice(request: &str, actions: &[Action]) -> Question {
     let system = "You pick the action that does what the user asks. Reply with its number only, \
-        or \"none\" if no action does it.";
+        or none if no action does it.";
     let mut user = String::from("Actions:\n");
     for (n, action) in actions.iter().enumerate() {
         let spec = &action.spec;
@@ -45,10 +46,13 @@ pub fn choice(request: &str, actions: &[Action]) -> Question {
         }
         user.push('\n');
     }
-    user += &format!("\"none\". No action fits\n\nRequest: {request}");
-    let mut answers: Vec<Value> = (1..=actions.len()).map(Value::from).collect();
-    answers.push("none".into());
-    question(system, user, json!({ "enum": answers }), 8)
+    user += &format!("none. No action fits\n\nRequest: {request}");
+    let numbers = (1..=actions.len()).map(|n| n.to_string());
+    let options = GenerateOptions::deterministic()
+        .system(system)
+        .choices(numbers.chain(["none".to_owned()]))
+        .max_tokens(8);
+    (user, options)
 }
 
 /// One line of at most 200 characters. A plugin can describe its actions at length.
@@ -158,14 +162,11 @@ fn some_of(names: &[Value]) -> Value {
     json!({ "enum": lists.collect::<Vec<_>>() })
 }
 
-/// The schema of an action's input without these parameters.
-pub fn without_parameters(schema: &Value, names: &[String]) -> Value {
+/// The schema of an action's input with every parameter optional.
+pub fn all_optional(schema: &Value) -> Value {
     let mut schema = schema.clone();
-    if let Some(properties) = schema["properties"].as_object_mut() {
-        properties.retain(|name, _| !names.contains(name));
-    }
-    if let Some(required) = schema["required"].as_array_mut() {
-        required.retain(|name| !names.iter().any(|n| name == n));
+    if let Some(schema) = schema.as_object_mut() {
+        schema.remove("required");
     }
     schema
 }
