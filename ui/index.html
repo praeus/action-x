@@ -167,7 +167,10 @@
           });
           label.append(title, element, note);
           fields.push({ name, read });
-          (required.includes(name) || name in input ? $("fields") : optional).append(label);
+          // Models leave out settings such as `private`, so show those that are easy to
+          // check: the ones with a few choices.
+          const shown = required.includes(name) || name in input || element.tagName === "SELECT";
+          (shown ? $("fields") : optional).append(label);
         }
         if (optional.children.length > 1) {
           optional.className = "field";
