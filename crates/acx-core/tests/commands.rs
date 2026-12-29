@@ -139,6 +139,15 @@ async fn nothing_is_chosen_when_nothing_is_found() {
 }
 
 #[tokio::test]
+async fn common_words_find_nothing() {
+    let answers = [json!(["to them", "the"])];
+    let (commands, llm) = commands(&["docs/*", "gmail/*"], &answers).await;
+    // "to" is in a phrase of `gmail/send_mail`, "a" in many descriptions.
+    assert_eq!(commands.propose("give it to a zebra").await.unwrap(), None);
+    assert_eq!(llm.asked.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
 async fn missing_parameters_are_named_and_the_others_kept() {
     let request = "Email Karen";
     // The model says so itself, and is asked for what it can fill in.

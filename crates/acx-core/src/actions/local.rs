@@ -28,17 +28,26 @@ CREATE TABLE action (
     UNIQUE (namespace, name)
 );
 
--- Full-text index, filled by the trigger below. Its rowid is the action's id.
+-- Full-text indexes, filled by the trigger below. Their rowid is the action's id.
+-- `action_stems` holds the stems of English words, so `emails` finds `email`. That
+-- would break prefixes (`creati` is no prefix of the stem of `creating`), so searches
+-- that match one use `action_fts`.
 -- Actions are never changed or deleted, so inserting is all it has to follow.
 CREATE VIRTUAL TABLE action_fts USING fts5(
     name, description, phrases,
     tokenize = 'unicode61 remove_diacritics 2'
+);
+CREATE VIRTUAL TABLE action_stems USING fts5(
+    name, description, phrases,
+    tokenize = 'porter unicode61 remove_diacritics 2'
 );
 
 CREATE TRIGGER action_fts_insert AFTER INSERT ON action BEGIN
     INSERT INTO action_fts(rowid, name, description, phrases)
     SELECT new.id, new.name, new.description, coalesce(group_concat(value, ' '), '')
     FROM json_each(new.phrases);
+    INSERT INTO action_stems(rowid, name, description, phrases)
+    SELECT rowid, name, description, phrases FROM action_fts WHERE rowid = new.id;
 END;
 "#;
 
@@ -46,8 +55,10 @@ const ACTION_COLUMNS: &str =
     "a.namespace, a.name, a.description, a.phrases, a.input_schema, a.output_schema,
      a.created_at, a.read_only";
 
-/// Relevance, weighting matches in the name, description and phrases.
-const RANK: &str = "bm25(action_fts, 2.0, 1.0, 4.0)";
+/// Relevance in an index, weighting matches in the name, description and phrases.
+fn rank(index: &str) -> String {
+    format!("bm25({index}, 2.0, 1.0, 4.0)")
+}
 
 /// [`ActionManager`] that keeps everything in memory. Its contents are gone when
 /// it is dropped, so it must be given its actions on every start.
@@ -152,25 +163,26 @@ impl ActionManager for LocalActionManager {
     }
 
     async fn search(&self, text: &str, query: &ActionQuery) -> Result<Page<ActionHit>> {
-        let fts = match query.match_words {
-            MatchWords::All => fts_query(text),
-            MatchWords::Any => fts_query_any(text),
-        }
-        .ok_or_else(|| Error::InvalidArgument("search text has no words".into()))?;
+        let (index, fts) = match query.match_words {
+            MatchWords::All => ("action_fts", fts_query(text)),
+            MatchWords::Any => ("action_stems", fts_query_any(text)),
+        };
+        let fts = fts.ok_or_else(|| Error::InvalidArgument("search text has no words".into()))?;
         let (condition, mut params) = filter(query)?;
         params.push(SqlValue::Text(fts));
         let order = order_by(query, true)?;
         let limit = page_size(query.limit)?;
         let from = format!(
-            "FROM action_fts JOIN action a ON a.id = action_fts.rowid
-             WHERE {condition} AND action_fts MATCH ?"
+            "FROM {index} JOIN action a ON a.id = {index}.rowid
+             WHERE {condition} AND {index} MATCH ?"
         );
 
         let conn = self.conn.lock().await;
         let total = count(&conn, &format!("SELECT count(*) {from}"), params.clone()).await?;
         let select = format!(
-            "SELECT {ACTION_COLUMNS}, {RANK} AS relevance {from}
+            "SELECT {ACTION_COLUMNS}, {} AS relevance {from}
              ORDER BY {order} LIMIT {limit} OFFSET {}",
+            rank(index),
             query.offset
         );
         let mut rows = conn.query(&select, params).await?;

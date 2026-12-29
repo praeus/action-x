@@ -127,8 +127,9 @@ pub enum MatchWords {
     /// search box.
     #[default]
     All,
-    /// At least one, as a whole word. Better matches rank higher. Suits spoken
-    /// sentences, which hold words that no action mentions.
+    /// At least one, as a whole word or another form of it (`emails` finds `email`;
+    /// English only). Better matches rank higher. Suits spoken sentences, which hold
+    /// words that no action mentions.
     Any,
 }
 

@@ -9,6 +9,7 @@ use serde::Deserialize;
 use serde_json::{json, Map, Value};
 
 use super::prompts::{self, Question};
+use super::words::meaningful;
 use super::{ground, CommandManager, Proposal};
 use crate::schema::{compile, validate_with};
 use crate::{
@@ -72,6 +73,8 @@ impl LocalCommandManager {
 
     /// The best results of several searches together, by reciprocal rank fusion: an
     /// action scores for each search that finds it, and more the higher it ranks there.
+    /// Common words are left out, as they would find actions that have nothing to do
+    /// with the request.
     async fn search(&self, allowed: AllowedActions, texts: &[String]) -> Result<Vec<Action>> {
         let query = ActionQuery::new()
             .allowed(allowed)
@@ -79,10 +82,11 @@ impl LocalCommandManager {
             .page(0, 20);
         let mut found: Vec<(f64, Action)> = Vec::new();
         for text in texts {
-            if !text.contains(char::is_alphanumeric) {
+            let words = meaningful(text).join(" ");
+            if words.is_empty() {
                 continue;
             }
-            let hits = self.actions.search(text, &query).await?.items;
+            let hits = self.actions.search(&words, &query).await?.items;
             for (rank, hit) in hits.into_iter().enumerate() {
                 let score = 1.0 / (60.0 + rank as f64);
                 match found.iter_mut().find(|(_, a)| id(a) == id(&hit.action)) {

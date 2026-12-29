@@ -348,6 +348,20 @@ async fn a_spoken_sentence_finds_its_action() {
 }
 
 #[tokio::test]
+async fn matching_any_word_also_matches_its_other_forms() {
+    let spec = ActionSpec::new("Creating backups", no_input()).phrase("save my files");
+    let actions = LocalActionManager::open(vec![ActionDef::new("disk", "backup", spec)])
+        .await
+        .unwrap();
+    let all = ActionQuery::new();
+    let any = all.clone().match_words(MatchWords::Any);
+    assert_eq!(found(&actions, "saving a file", &any).await, ["disk/backup"]);
+    assert!(found(&actions, "saving", &all).await.is_empty());
+    // Typing a word finds it at every letter.
+    assert_eq!(found(&actions, "creati", &all).await, ["disk/backup"]);
+}
+
+#[tokio::test]
 async fn search_matches_names_and_prefixes_and_ranks_phrases_first() {
     let word = |name: &str, spec| ActionDef::new("music", name, spec);
     let actions = LocalActionManager::open(vec![

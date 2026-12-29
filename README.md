@@ -137,7 +137,8 @@ ActionManager does not check who is asking. Once registered, an action cannot be
 
 `search` covers names, descriptions and phrases, and ranks matches in phrases
 highest. By default every word must match, as for documents. With `match` set
-to `any`, one is enough, so a whole spoken sentence can find its action.
+to `any`, one is enough, so a whole spoken sentence can find its action, and other
+forms of an English word match too (`emails` finds `email`).
 
 Everything is in memory. Plugins register their actions on every start.
 
