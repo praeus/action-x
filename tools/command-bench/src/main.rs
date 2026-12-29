@@ -2,9 +2,13 @@
 //! fill) and reports how often a model gets each step right, and how long it takes.
 //! No action is run.
 //!
-//! `cargo run --release -- <model.gguf>... [--new] [--old] [--old-search] [--app] [--gpu-layers N] [--threads N] [--limit N]`
+//! `cargo run --release -- <model.gguf>... [--new | --check] [--old] [--old-search] [--app] [--gpu-layers N] [--threads N] [--limit N]`
 //!
-//! `--new` uses the requests that the program was not tuned to. `--old` leaves out what
+//! `--new` uses the requests that the program was not tuned to. `--check` uses those that
+//! try the check of values against the request, `ground.rs`: half leave out something
+//! required, and in the others a good value may use other words than the request.
+//! With `--app` the results also say what the model answered before that check.
+//! `--old` leaves out what
 //! the first round did not have: the other search, the check of values against the
 //! request, and the dates of the coming days. `--old-search` leaves out only the search.
 //! `--app` runs what the app itself uses, `LocalCommandManager`, instead of the copy here
@@ -19,14 +23,15 @@ mod words;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use acx_core::llm::TokenStream;
 use acx_core::plugins::builtin;
 use acx_core::{
     Action, ActionDef, ActionManager, ActionQuery, AllowedActions, AssistantSettings, CommandManager,
-    DocManager, LLMManager, LocalCommandManager, LocalActionManager,
-    LocalDocManager, LocalPluginManager, MatchWords, Plugin, PluginManager, PluginSettings,
+    DocManager, GenerateOptions, LLMManager, LocalCommandManager, LocalActionManager,
+    LocalDocManager, LocalPluginManager, MatchWords, ModelStatus, Plugin, PluginManager, PluginSettings,
 };
 use acx_core::llm::{LlmConfig, LocalLLMManager};
 use acx_core::ModelFile;
@@ -261,22 +266,62 @@ async fn run(llm: &mut Llm<'_>, actions: &dyn ActionManager, index: Option<&Inde
     }
 }
 
+/// Keeps the answers of the model that it passes on.
+struct Recorder {
+    llm: LocalLLMManager,
+    answers: Mutex<Vec<String>>,
+}
+
+#[async_trait::async_trait]
+impl LLMManager for Recorder {
+    async fn status(&self) -> ModelStatus {
+        self.llm.status().await
+    }
+
+    async fn wait_ready(&self) -> acx_core::Result<()> {
+        self.llm.wait_ready().await
+    }
+
+    async fn prompt_stream(&self, prompt: &str, options: GenerateOptions) -> acx_core::Result<TokenStream> {
+        self.llm.prompt_stream(prompt, options).await
+    }
+
+    async fn prompt(&self, prompt: &str, options: GenerateOptions) -> acx_core::Result<String> {
+        let answer = self.llm.prompt(prompt, options).await?;
+        self.answers.lock().unwrap().push(answer.clone());
+        Ok(answer)
+    }
+}
+
 /// Run the requests through the app's own code.
 async fn run_app(path: &Path, cases: &[Case], actions: Arc<dyn ActionManager>, plugins: Arc<LocalPluginManager>, threads: i32, gpu_layers: u32) -> Value {
     let mut config = LlmConfig::new(path.parent().unwrap());
     config.model = Some(ModelFile::new("", path.file_name().unwrap().to_string_lossy()));
     config.threads = Some(threads);
     config.gpu_layers = Some(gpu_layers);
-    let llm = Arc::new(LocalLLMManager::start(config));
+    let llm = Arc::new(Recorder { llm: LocalLLMManager::start(config), answers: Mutex::default() });
     llm.wait_ready().await.expect("the model loads");
     let today = chrono::NaiveDate::from_ymd_opt(2026, 12, 28).unwrap();
-    let commands = LocalCommandManager::new(actions, plugins, llm).with_today(today);
-    let (mut right, mut none, mut missing, mut errors) = ([0, 0], [0, 0], [0, 0], 0);
+    let commands = LocalCommandManager::new(actions, plugins, llm.clone()).with_today(today);
+    let (mut right, mut unchecked_right, mut none, mut missing, mut errors) = ([0, 0], [0, 0], [0, 0], [0, 0], 0);
     let (mut times, mut outcomes) = (Vec::new(), Vec::new());
     for (n, case) in cases.iter().enumerate() {
         let started = std::time::Instant::now();
         let result = commands.propose(&case.request).await;
         times.push(started.elapsed().as_secs_f64());
+        // After the search queries and the choice: the parameters, once or more.
+        let answers = std::mem::take(&mut *llm.answers.lock().unwrap());
+        let filled: Vec<Value> = answers.iter().skip(2).filter_map(|a| serde_json::from_str(a).ok()).collect();
+        // Without the check, the first answer would count.
+        let unchecked_ok = match (&result, filled.first()) {
+            (Ok(Some(p)), Some(first)) => case.action == Some(id(&p.action)) && check(case, &p.action, &first.to_string()).1,
+            _ => matches!(result, Ok(None)) && case.action.is_none(),
+        };
+        // What the check took out of the last answer.
+        let removed: serde_json::Map<String, Value> = match (&result, filled.last().and_then(|f| f["input"].as_object())) {
+            (Ok(Some(p)), Some(input)) => input.clone().into_iter().filter(|(k, _)| !p.input.contains_key(k)).collect(),
+            _ => Default::default(),
+        };
         let (ok, answer) = match &result {
             Ok(None) => (case.action.is_none(), json!(null)),
             Ok(Some(p)) => {
@@ -292,7 +337,9 @@ async fn run_app(path: &Path, cases: &[Case], actions: Arc<dyn ActionManager>, p
                 (false, json!({ "error": e.to_string() }))
             }
         };
-        let mut count = |of: &mut [usize; 2]| {
+        unchecked_right[0] += unchecked_ok as usize;
+        unchecked_right[1] += 1;
+        let count = |of: &mut [usize; 2]| {
             of[0] += ok as usize;
             of[1] += 1;
         };
@@ -304,11 +351,11 @@ async fn run_app(path: &Path, cases: &[Case], actions: Arc<dyn ActionManager>, p
             count(&mut missing);
         }
         eprintln!("{}/{} {} {} {answer}", n + 1, cases.len(), if ok { "ok" } else { "--" }, case.request);
-        outcomes.push(json!({ "request": case.request, "expected": case.action, "right": ok, "answer": answer, "seconds": times[n] }));
+        outcomes.push(json!({ "request": case.request, "expected": case.action, "right": ok, "answer": answer, "filled": filled, "removed": removed, "right without the check": unchecked_ok, "seconds": times[n] }));
     }
     let share = |of: [usize; 2]| format!("{}/{}", of[0], of[1]);
     json!({
-        "all right, start to end": share(right), "said none, when nothing fits": share(none),
+        "all right, start to end": share(right), "all right without the check": share(unchecked_right), "said none, when nothing fits": share(none),
         "noticed a missing value": share(missing), "errors": errors,
         "seconds": { "median": percentile(times.clone(), 0.5), "p90": percentile(times.clone(), 0.9), "most": percentile(times, 1.0) },
         "outcomes": outcomes,
@@ -364,14 +411,15 @@ async fn main() {
     // As the app does: half the logical CPUs, from 1 to 8.
     let cpus = std::thread::available_parallelism().map_or(8, |n| n.get());
     let mut threads = (cpus / 2).clamp(1, 8) as i32;
-    let (mut new, mut old, mut old_search, mut gpu_layers) = (false, false, false, 0);
+    let (mut set, mut old, mut old_search, mut gpu_layers) = ("first", false, false, 0);
     let mut app = false;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         let mut number = || args.next().and_then(|n| n.parse::<usize>().ok()).expect("a number");
         match arg.as_str() {
             "--threads" => threads = number() as i32,
-            "--new" => new = true,
+            "--new" => set = "new",
+            "--check" => set = "check",
             "--old" => old = true,
             "--app" => app = true,
             "--old-search" => old_search = true,
@@ -382,9 +430,10 @@ async fn main() {
     }
     assert!(!models.is_empty(), "name one or more GGUF files");
 
-    let cases: Vec<Case> = serde_json::from_str(match new {
-        true => include_str!("../requests-new.json"),
-        false => include_str!("../requests.json"),
+    let cases: Vec<Case> = serde_json::from_str(match set {
+        "new" => include_str!("../requests-new.json"),
+        "check" => include_str!("../requests-check.json"),
+        _ => include_str!("../requests.json"),
     })
     .unwrap();
     let cases = &cases[..cases.len().min(limit)];
@@ -403,7 +452,7 @@ async fn main() {
         for path in &models {
             let mut summary = run_app(path, cases, actions.clone(), plugins.clone(), threads, gpu_layers).await;
             let name = path.file_stem().unwrap().to_string_lossy();
-            let name = format!("{name}.{}-requests.app{}", if new { "new" } else { "first" }, if gpu_layers > 0 { "-gpu" } else { "" });
+            let name = format!("{name}.{set}-requests.app{}", if gpu_layers > 0 { "-gpu" } else { "" });
             std::fs::write(results.join(format!("{name}.json")), serde_json::to_vec_pretty(&summary).unwrap()).unwrap();
             summary.as_object_mut().unwrap().remove("outcomes");
             println!("{name}, {threads} threads\n{}", serde_json::to_string_pretty(&summary).unwrap());
@@ -415,7 +464,6 @@ async fn main() {
 
     for path in &models {
         let name = path.file_stem().unwrap().to_string_lossy();
-        let set = if new { "new" } else { "first" };
         let version = match (old, old_search) {
             (true, _) => "old",
             (_, true) => "third-old-search",

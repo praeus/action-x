@@ -340,6 +340,7 @@ dependencies = [
  "acx-env",
  "acx-forms",
  "acx-http",
+ "async-trait",
  "chrono",
  "jsonschema",
  "libsql",
