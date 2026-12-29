@@ -1,6 +1,6 @@
 //! LLMManager on llama.cpp.
 //!
-//! Tests marked `#[ignore]` download the default model (~490 MB) into
+//! Tests marked `#[ignore]` download a small model (~490 MB) into
 //! `target/test-models` on first run. Run them with
 //! `cargo test -p acx-core --test llm -- --include-ignored`.
 #![cfg(feature = "llm")]
@@ -15,7 +15,7 @@ use acx_core::{Error, GenerateOptions, LLMManager, ModelFile, ModelStatus};
 use futures::StreamExt;
 use tokio::sync::OnceCell;
 
-/// The smaller of the default models, on every platform.
+/// Not the default model, so that the tests run quickly.
 fn small_model() -> LlmConfig {
     let mut config = LlmConfig::new(common::model_dir());
     config.model = Some(LlmConfig::small_model());

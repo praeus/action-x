@@ -4,7 +4,7 @@ use llama_cpp_2::model::params::LlamaModelParams;
 use llama_cpp_2::{list_llama_ggml_backend_devices, LlamaBackendDeviceType};
 
 use super::local::llm_err;
-use crate::Result;
+use crate::{Error, Result};
 
 /// Graphics memory needed beside the model file, for the context and for working
 /// memory: about 1 GB with Qwen3.5 4B and 0.4 GB with 9B, plus some to spare.
@@ -51,6 +51,23 @@ pub fn params(card: Option<&GraphicsCard>, layers: Option<u32>) -> Result<LlamaM
         .with_n_gpu_layers(layers)
         .with_devices(&devices)
         .map_err(llm_err)
+}
+
+/// Whether llama.cpp can run here at all. On 64-bit ARM Android it is built for
+/// processors with these features (`GGML_CPU_ARM_ARCH` in .cargo/config.toml), and
+/// without them the app would crash.
+#[cfg(all(target_os = "android", target_arch = "aarch64"))]
+pub fn check_processor() -> Result<()> {
+    use std::arch::is_aarch64_feature_detected as has;
+    if has!("dotprod") && has!("i8mm") {
+        return Ok(());
+    }
+    Err(Error::Llm("this phone's processor is too old for the language model".into()))
+}
+
+#[cfg(not(all(target_os = "android", target_arch = "aarch64")))]
+pub fn check_processor() -> Result<()> {
+    Ok(())
 }
 
 #[cfg(test)]

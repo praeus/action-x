@@ -57,12 +57,15 @@ pub struct LlmConfig {
 const LARGE_MODEL_SIZE: u64 = 5_700_000_000;
 
 impl LlmConfig {
-    /// Qwen3.5 4B (Q4_K_M, ~2.7 GB) on desktop. On Android Qwen2.5 0.5B Instruct
-    /// (Q4_K_M, ~490 MB), which is small enough for any phone but often picks the
-    /// wrong action.
+    /// Qwen3.5 4B (Q4_K_M, ~2.7 GB) on desktop. On Android Qwen3.5 2B (Q4_K_M,
+    /// ~1.3 GB), which makes more mistakes: on a recent phone it takes some 7 seconds
+    /// per request, and the 4B nearly 20.
     pub fn default_model() -> ModelFile {
         if cfg!(target_os = "android") {
-            Self::small_model()
+            ModelFile::new(
+                "https://huggingface.co/unsloth/Qwen3.5-2B-GGUF/resolve/main/Qwen3.5-2B-Q4_K_M.gguf",
+                "Qwen3.5-2B-Q4_K_M.gguf",
+            )
         } else {
             ModelFile::new(
                 "https://huggingface.co/unsloth/Qwen3.5-4B-GGUF/resolve/main/Qwen3.5-4B-Q4_K_M.gguf",
@@ -80,7 +83,8 @@ impl LlmConfig {
         )
     }
 
-    /// Qwen2.5 0.5B Instruct (Q4_K_M, ~490 MB).
+    /// Qwen2.5 0.5B Instruct (Q4_K_M, ~490 MB). Quick to download, for tests, but it
+    /// often picks the wrong action.
     pub fn small_model() -> ModelFile {
         ModelFile::new(
             "https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF/resolve/main/qwen2.5-0.5b-instruct-q4_k_m.gguf",
@@ -195,6 +199,7 @@ async fn run(
 
 /// The path of the model file, which is downloaded if it is missing.
 async fn find_model(config: &LlmConfig, status: &watch::Sender<ModelStatus>) -> Result<PathBuf> {
+    device::check_processor()?;
     let model = match &config.model {
         Some(model) => model.clone(),
         // Starting the graphics driver takes a while.
