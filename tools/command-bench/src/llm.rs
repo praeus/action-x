@@ -28,16 +28,38 @@ pub struct Reply {
     pub time: Duration,
 }
 
-pub fn load(backend: &LlamaBackend, path: &Path) -> LlamaModel {
-    LlamaModel::load_from_file(backend, path, &LlamaModelParams::default())
+pub fn load(backend: &LlamaBackend, path: &Path, gpu_layers: u32) -> LlamaModel {
+    LlamaModel::load_from_file(backend, path, &LlamaModelParams::default().with_n_gpu_layers(gpu_layers))
         .unwrap_or_else(|e| panic!("loading {}: {e}", path.display()))
 }
+
+/// How a model marks the turns. The last one ends by skipping the thinking of models
+/// that do that.
+struct Format {
+    system: &'static str,
+    user: &'static str,
+    answer: &'static str,
+}
+
+const CHATML: Format = Format {
+    system: "<|im_start|>system\n",
+    user: "<|im_end|>\n<|im_start|>user\n",
+    answer: "<|im_end|>\n<|im_start|>assistant\n",
+};
+const CHATML_THINKING: Format = Format {
+    answer: "<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n",
+    ..CHATML
+};
+const GEMMA_4: Format = Format {
+    system: "<|turn>system\n",
+    user: "<turn|>\n<|turn>user\n",
+    answer: "<turn|>\n<|turn>model\n<|channel>thought\n<channel|>",
+};
 
 pub struct Llm<'a> {
     model: &'a LlamaModel,
     ctx: LlamaContext<'a>,
-    /// Text that opens the answer, to skip the thinking of models that do that.
-    prefill: &'static str,
+    format: Format,
 }
 
 impl<'a> Llm<'a> {
@@ -49,23 +71,26 @@ impl<'a> Llm<'a> {
             .with_n_threads_batch(threads);
         let template = model.chat_template(None).ok();
         let template = template.and_then(|t| t.to_string().ok()).unwrap_or_default();
-        let thinks = template.contains("enable_thinking");
+        let format = if template.contains("<|turn>") {
+            GEMMA_4
+        } else if template.contains("enable_thinking") {
+            CHATML_THINKING
+        } else {
+            CHATML
+        };
         Self {
             model,
             ctx: model.new_context(backend, params).expect("a context"),
-            prefill: if thinks { "<think>\n\n</think>\n\n" } else { "" },
+            format,
         }
     }
 
-    /// The models compared here all use ChatML.
     pub fn ask(&mut self, system: &str, user: &str, grammar: &str, max_tokens: usize) -> Reply {
         let started = Instant::now();
-        let text = format!(
-            "<|im_start|>system\n{system}<|im_end|>\n<|im_start|>user\n{user}<|im_end|>\n<|im_start|>assistant\n{}",
-            self.prefill
-        );
+        let Format { system: s, user: u, answer } = self.format;
+        let text = format!("{s}{system}{u}{user}{answer}");
         let vocab = self.model.vocab();
-        let prompt = vocab.tokenize(text.as_bytes(), false, true);
+        let prompt = vocab.tokenize(text.as_bytes(), true, true);
         assert!(prompt.len() + max_tokens <= CONTEXT as usize, "the prompt is too long");
         // As the app does today, every prompt is read from the start.
         self.ctx.clear_kv_cache();

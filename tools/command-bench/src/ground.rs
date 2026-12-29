@@ -29,7 +29,7 @@ pub fn check(request: &str, action: &Action, answer: &Value) -> Value {
     // Texts: name, the words of the request they use, and how well they fit.
     let mut texts: Vec<(&String, Vec<&String>, f64)> = Vec::new();
     for (name, value) in input {
-        match kind(value) {
+        match kind(value, &schema["properties"][name]) {
             Kind::Other => {}
             Kind::Number => {
                 let hints = |w: &String| {
@@ -50,9 +50,22 @@ pub fn check(request: &str, action: &Action, answer: &Value) -> Value {
         }
     }
     // A word counts for one parameter: the name in "Email Karen" is not also the body.
-    texts.sort_by(|a, b| b.2.total_cmp(&a.2));
+    // Required ones come first, and of two that fit as well, the shorter: a body that
+    // repeats the whole request leaves the name to the recipient.
+    texts.sort_by(|a, b| {
+        let first = |t: &(&String, Vec<&String>, f64)| (!required(t.0), t.1.len());
+        let (a_first, b_first) = (first(a), first(b));
+        a_first.0.cmp(&b_first.0).then(b.2.total_cmp(&a.2)).then(a_first.1.cmp(&b_first.1))
+    });
     let mut taken: Vec<&String> = Vec::new();
     for (name, used, _) in texts {
+        if !required(name) {
+            // An optional subject may repeat words of the body.
+            if used.is_empty() {
+                made_up.push(name);
+            }
+            continue;
+        }
         let free: Vec<_> = used.into_iter().filter(|w| !taken.contains(w)).collect();
         if free.is_empty() {
             made_up.push(name);
@@ -77,10 +90,14 @@ enum Kind {
     Other,
 }
 
-fn kind(value: &Value) -> Kind {
+fn kind(value: &Value, schema: &Value) -> Kind {
+    let text = |t: &Value| t == "string";
+    let free_text = schema.get("enum").is_none()
+        && schema.get("type").is_none_or(|t| text(t) || t.as_array().is_some_and(|t| t.iter().any(text)));
     match value {
+        // One of a few choices, which the grammar already limits.
+        Value::String(_) if !free_text || schema.get("$ref").is_some() => Kind::Other,
         Value::Number(_) => Kind::Number,
-        Value::String(s) if matches!(s.as_str(), "namespace" | "global") => Kind::Other,
         Value::String(s) if s.chars().all(|c| c.is_ascii_digit() || "-:".contains(c)) => Kind::Number,
         Value::String(s) => Kind::Text(s.clone()),
         _ => Kind::Other,
@@ -123,6 +140,12 @@ mod tests {
             ("email bob@example.com that I'll be ten minutes late", "gmail/send_mail",
              json!({"to": "bob@example.com", "body": "I'll be ten minutes late"})),
             ("remind me in an hour, just run a timer", "timer/start", json!({"minutes": 60})),
+            ("let tom know by mail that the meeting is cancelled", "gmail/send_mail",
+             json!({"to": "tom", "body": "Hi Tom, the meeting is cancelled.", "subject": "Meeting Cancelled"})),
+            ("Put a public status on facebook: garage sale this weekend", "facebook/post",
+             json!({"text": "garage sale this weekend", "audience": "public"})),
+            ("Drop Helen a line that the keys are under the mat", "gmail/send_mail",
+             json!({"to": "Helen", "body": "Drop Helen a line that the keys are under the mat"})),
             ("Say hello to Alice", "hello/greet", json!({"name": "Alice"})),
             ("Post on Facebook that we moved to Denver", "facebook/post", json!({"text": "We moved to Denver!"})),
         ] {

@@ -2,11 +2,12 @@
 //! fill) and reports how often a model gets each step right, and how long it takes.
 //! No action is run.
 //!
-//! `cargo run --release -- <model.gguf>... [--new] [--old] [--threads N] [--limit N]`
+//! `cargo run --release -- <model.gguf>... [--new] [--old] [--old-search] [--gpu-layers N] [--threads N] [--limit N]`
 //!
 //! `--new` uses the requests that the program was not tuned to. `--old` leaves out what
 //! the first round did not have: the other search, the check of values against the
-//! request, and the dates of the coming days.
+//! request, and the dates of the coming days. `--old-search` leaves out only the search.
+//! `--gpu-layers` needs the feature `vulkan` or `cuda`.
 
 mod ground;
 mod index;
@@ -195,7 +196,7 @@ fn check(case: &Case, action: &Action, answer: &str) -> (bool, bool) {
     (valid, valid && right && case.missing.is_empty())
 }
 
-async fn run(llm: &mut Llm<'_>, actions: &dyn ActionManager, index: Option<&Index>, case: &Case, all: &mut Vec<Reply>) -> Outcome {
+async fn run(llm: &mut Llm<'_>, actions: &dyn ActionManager, index: Option<&Index>, improved: bool, case: &Case, all: &mut Vec<Reply>) -> Outcome {
     let request = case.request.as_str();
     let mut ask = |reply: Reply| {
         let seconds = reply.time.as_secs_f64();
@@ -222,10 +223,10 @@ async fn run(llm: &mut Llm<'_>, actions: &dyn ActionManager, index: Option<&Inde
     let (mut filled, mut checked, mut valid, mut filled_right, mut fill_seconds) = (None, None, true, true, 0.0);
     if let Some((namespace, name)) = case.action.as_ref().and_then(|a| a.split_once('/')) {
         let action = actions.get(namespace, name).await.unwrap().expect("the expected action exists");
-        let days = if index.is_some() { NEXT_DAYS } else { "" };
+        let days = if improved { NEXT_DAYS } else { "" };
         let (text, seconds) = ask(ask_fill(llm, request, &action, days));
-        let answer = match (index, serde_json::from_str(&text)) {
-            (Some(_), Ok(answer)) => ground::check(request, &action, &answer).to_string(),
+        let answer = match (improved, serde_json::from_str(&text)) {
+            (true, Ok(answer)) => ground::check(request, &action, &answer).to_string(),
             _ => text.clone(),
         };
         (valid, filled_right) = check(case, &action, &answer);
@@ -299,7 +300,7 @@ async fn main() {
     // As the app does: half the logical CPUs, from 1 to 8.
     let cpus = std::thread::available_parallelism().map_or(8, |n| n.get());
     let mut threads = (cpus / 2).clamp(1, 8) as i32;
-    let (mut new, mut old) = (false, false);
+    let (mut new, mut old, mut old_search, mut gpu_layers) = (false, false, false, 0);
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         let mut number = || args.next().and_then(|n| n.parse::<usize>().ok()).expect("a number");
@@ -307,6 +308,8 @@ async fn main() {
             "--threads" => threads = number() as i32,
             "--new" => new = true,
             "--old" => old = true,
+            "--old-search" => old_search = true,
+            "--gpu-layers" => gpu_layers = number() as u32,
             "--limit" => limit = number(),
             _ => models.push(arg.into()),
         }
@@ -321,7 +324,7 @@ async fn main() {
     let cases = &cases[..cases.len().min(limit)];
     let dir = tempfile::tempdir().unwrap();
     let actions = registry(dir.path()).await;
-    let index = match old {
+    let index = match old || old_search {
         true => None,
         false => {
             let query = ActionQuery::new().allowed(AllowedActions::parse(ALLOWED).unwrap()).page(0, 200);
@@ -336,13 +339,18 @@ async fn main() {
     for path in &models {
         let name = path.file_stem().unwrap().to_string_lossy();
         let set = if new { "new" } else { "first" };
-        let version = if old { "old" } else { "improved" };
+        let version = match (old, old_search) {
+            (true, _) => "old",
+            (_, true) => "third-old-search",
+            _ => "third",
+        };
+        let version = if gpu_layers > 0 { format!("{version}-gpu") } else { version.to_owned() };
         let name = format!("{name}.{set}-requests.{version}");
-        let model = llm::load(&backend, path);
+        let model = llm::load(&backend, path, gpu_layers);
         let mut llm = Llm::new(&backend, &model, threads);
         let (mut outcomes, mut replies) = (Vec::new(), Vec::new());
         for (n, case) in cases.iter().enumerate() {
-            let outcome = run(&mut llm, &*actions, index.as_ref(), case, &mut replies).await;
+            let outcome = run(&mut llm, &*actions, index.as_ref(), !old, case, &mut replies).await;
             eprintln!("{name} {}/{} {} {}", n + 1, cases.len(), if outcome.all_right { "ok" } else { "--" }, case.request);
             outcomes.push(outcome);
         }

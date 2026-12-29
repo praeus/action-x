@@ -10,6 +10,10 @@ publish = false
 # not use yet.
 [workspace]
 
+[features]
+vulkan = ["llama-cpp-2/vulkan"]
+cuda = ["llama-cpp-2/cuda"]
+
 [dependencies]
 acx-browser = { path = "../../crates/acx-browser" }
 acx-core = { path = "../../crates/acx-core", default-features = false }

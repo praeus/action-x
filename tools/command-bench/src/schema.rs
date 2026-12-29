@@ -28,10 +28,22 @@ pub fn fill(input_schema: &Value) -> String {
     let required = object.get("required").cloned().unwrap_or_else(|| json!([]));
     let mut options = vec![only("input", input)];
     if required.as_array().is_some_and(|r| !r.is_empty()) {
-        let names = json!({ "type": "array", "minItems": 1, "items": { "enum": required } });
-        options.push(only("missing", names));
+        options.push(only("missing", some_of(required.as_array().unwrap())));
     }
     grammar(&json!({ "oneOf": options, "$defs": defs }))
+}
+
+/// Lists of these names, each at most once. Without that, a model may repeat them
+/// until it runs out of tokens.
+fn some_of(names: &[Value]) -> Value {
+    if names.len() > 5 {
+        return json!({ "type": "array", "minItems": 1, "maxItems": names.len(), "items": { "enum": names } });
+    }
+    let lists = (1..1usize << names.len()).map(|chosen| {
+        let list = names.iter().enumerate().filter(|(n, _)| chosen >> n & 1 == 1);
+        Value::Array(list.map(|(_, name)| name.clone()).collect())
+    });
+    json!({ "enum": lists.collect::<Vec<_>>() })
 }
 
 fn only(key: &str, schema: Value) -> Value {
