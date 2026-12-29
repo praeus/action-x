@@ -8,11 +8,12 @@ use serde::{Deserialize, Serialize};
 pub use acx_surface::Manager;
 
 use crate::actions::{ActionManager, LocalActionManager};
+use crate::commands::{CommandManager, LocalCommandManager};
 use crate::config::Folders;
 use crate::docs::{DocManager, LocalDocManager};
 use crate::llm::{LLMManager, UnavailableLLM};
 use crate::plugins::{
-    builtin, load_listed, LocalPluginManager, Plugin, PluginFolders, PluginManager,
+    assistant_settings, builtin, load_listed, LocalPluginManager, Plugin, PluginFolders, PluginManager,
 };
 use crate::transcription::{TranscriptionManager, UnavailableTranscriber};
 use crate::Result;
@@ -75,6 +76,7 @@ pub struct LocalManager {
     plugins: Arc<dyn PluginManager>,
     llm: Arc<dyn LLMManager>,
     transcription: Arc<dyn TranscriptionManager>,
+    commands: Arc<dyn CommandManager>,
 }
 
 impl LocalManager {
@@ -127,6 +129,7 @@ impl LocalManager {
         let manager = Self::from_parts(docs, actions, plugins.clone(), llm, transcription);
         let internal = internal(&manager);
         plugins.reserve(internal.iter().map(|plugin| plugin.get_config().name));
+        plugins.use_assistant(assistant_settings(&config.plugins.plugins));
         load_listed(
             &*manager.plugins,
             &config.plugins.plugins,
@@ -146,12 +149,15 @@ impl LocalManager {
         llm: Arc<dyn LLMManager>,
         transcription: Arc<dyn TranscriptionManager>,
     ) -> Self {
+        let commands =
+            LocalCommandManager::new(actions.clone(), plugins.clone(), llm.clone());
         Self {
             docs,
             actions,
             plugins,
             llm,
             transcription,
+            commands: Arc::new(commands),
         }
     }
 }
@@ -175,5 +181,9 @@ impl Manager for LocalManager {
 
     fn transcription(&self) -> Arc<dyn TranscriptionManager> {
         self.transcription.clone()
+    }
+
+    fn commands(&self) -> Arc<dyn CommandManager> {
+        self.commands.clone()
     }
 }

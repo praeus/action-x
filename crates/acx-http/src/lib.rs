@@ -326,6 +326,10 @@ impl Plugin for HttpPlugin {
                 true => PluginAction::taking::<RequestWithBody>(name, description),
                 false => PluginAction::taking::<Request>(name, description),
             };
+            let action = match has_body || name == "delete" {
+                true => action,
+                false => action.read_only(),
+            };
             action
                 .returning::<Response>()
                 .config(config.clone())

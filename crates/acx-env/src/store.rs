@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use acx_surface::name::{validate_name, validate_namespace};
-use acx_surface::{Error, Result};
+use acx_surface::{Error, Result, GLOBAL_NAMESPACE};
 
 /// Variables by name.
 pub type Variables = BTreeMap<String, String>;
@@ -19,6 +19,9 @@ type AllVariables = BTreeMap<String, Variables>;
 ///
 /// The file is JSON, `{"<plugin>": {"<name>": "<value>"}}`. It is read each time, so
 /// it can be edited while the app runs.
+///
+/// Under the name `global`, which no plugin can have, are the variables that every
+/// plugin and the assistant can read.
 ///
 /// The plugin is trusted: this does not check who is calling.
 pub struct EnvStore(Arc<Inner>);
@@ -95,7 +98,9 @@ impl EnvStore {
         plugin: &str,
         work: impl FnOnce(&Inner, &mut AllVariables, &str) -> Result<T> + Send + 'static,
     ) -> Result<T> {
-        validate_namespace(plugin)?;
+        if plugin != GLOBAL_NAMESPACE {
+            validate_namespace(plugin)?;
+        }
         let (inner, plugin) = (self.0.clone(), plugin.to_owned());
         tokio::task::spawn_blocking(move || {
             work(&inner, &mut inner.memory.lock().unwrap(), &plugin)

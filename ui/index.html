@@ -5,25 +5,256 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Action X</title>
     <style>
-      body { font-family: system-ui, sans-serif; margin: 2rem; }
-      code { background: #8882; padding: 0 0.25em; border-radius: 3px; }
+      :root { color-scheme: light dark; --line: #8886; --soft: #8882; --accent: #2f6fde; --bad: #c4382b; }
+      @media (prefers-color-scheme: dark) { :root { --accent: #7aa7ff; --bad: #ff8a7a; } }
+      * { box-sizing: border-box; }
+      body { font: 1rem/1.5 system-ui, sans-serif; margin: 0 auto; padding: 1.5rem 1rem 3rem; max-width: 40rem; }
+      h1 { font-size: 1.25rem; margin: 0 0 1rem; }
+      h2 { font-size: 1.1rem; margin: 0; }
+      p { margin: 0.5rem 0; }
+      code, pre { background: var(--soft); border-radius: 4px; }
+      code { padding: 0.1em 0.3em; }
+      pre { padding: 0.75rem; overflow: auto; max-height: 24rem; white-space: pre-wrap; overflow-wrap: anywhere; }
+      input, select, textarea, button { font: inherit; color: inherit; padding: 0.5rem 0.65rem; border: 1px solid var(--line); border-radius: 6px; background: transparent; }
+      input:not([type=checkbox]), select, textarea { width: 100%; }
+      option { background: Canvas; color: CanvasText; }
+      textarea { resize: vertical; }
+      :focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+      button { cursor: pointer; }
+      button.main { background: #2f6fde; border-color: #2f6fde; color: #fff; }
+      button:disabled { opacity: 0.55; cursor: default; }
+      #ask { display: flex; gap: 0.5rem; }
+      #ask input { flex: 1; min-width: 0; }
+      #proposal { border: 1px solid var(--line); border-radius: 8px; padding: 1rem; margin-top: 1rem; }
+      .field { display: block; margin-top: 0.75rem; }
+      .field .name { display: block; font-weight: 600; }
+      .field .note { font-weight: 400; opacity: 0.75; }
+      .missing .name { color: var(--bad); }
+      .missing :is(input, select, textarea) { border-color: var(--bad); }
+      .buttons { display: flex; gap: 0.5rem; margin-top: 1rem; }
+      .error { color: var(--bad); }
+      footer { margin-top: 2rem; font-size: 0.875rem; opacity: 0.8; }
+      [hidden] { display: none !important; }
     </style>
   </head>
   <body>
     <h1>Action X</h1>
-    <p>Placeholder UI. The services are exposed as Tauri commands; see the README.</p>
-    <p>LLM: <code id="llm">…</code> · Transcription: <code id="asr">…</code></p>
+    <form id="ask">
+      <input id="request" aria-label="What to do" placeholder="What should I do?" autocomplete="off" required />
+      <button class="main" id="find">Find</button>
+    </form>
+    <p id="message" role="status"></p>
+    <form id="proposal" hidden>
+      <h2 id="description"></h2>
+      <p><code id="action"></code></p>
+      <div id="fields"></div>
+      <div class="buttons">
+        <button class="main" id="run">Run</button>
+        <button type="button" id="cancel">Cancel</button>
+      </div>
+    </form>
+    <pre id="result" hidden></pre>
+    <footer>LLM: <code id="llm">…</code> · Transcription: <code id="asr">…</code></footer>
     <script>
       const invoke = window.__TAURI__?.core?.invoke;
+      const $ = (id) => document.getElementById(id);
+      let proposal = null;
+      let fields = [];
+      // Counts requests, so that a late answer to an old one is dropped.
+      let turn = 0;
+
+      function say(text, isError = false) {
+        $("message").textContent = text;
+        $("message").classList.toggle("error", isError);
+      }
+
+      function fail(error) {
+        say(error?.message ?? String(error), true);
+      }
+
+      function clear() {
+        proposal = null;
+        $("proposal").hidden = true;
+        $("result").hidden = true;
+        say("");
+      }
+
+      /** Follow a reference into the definitions of the action's schema. */
+      function resolve(schema, root) {
+        for (let n = 0; n < 8 && typeof schema?.$ref === "string" && schema.$ref.startsWith("#/"); n++) {
+          const path = schema.$ref.slice(2).split("/");
+          schema = path.reduce((at, key) => at?.[key], root);
+        }
+        return typeof schema === "object" && schema !== null ? schema : {};
+      }
+
+      /** The choices of a parameter, if it has a fixed set. */
+      function choices(schema) {
+        if (Array.isArray(schema.enum)) return schema.enum;
+        const consts = schema.oneOf?.map((one) => one.const);
+        return consts?.every((c) => c !== undefined) ? consts : null;
+      }
+
+      /** An input for a parameter, and how to read its value: undefined if left empty. */
+      function control(schema, value) {
+        const types = [schema.type ?? []].flat().filter((t) => t !== "null");
+        const type = types.length === 1 ? types[0] : null;
+        const options = choices(schema);
+        if (options) {
+          const select = document.createElement("select");
+          select.append(new Option("", ""));
+          options.forEach((option, n) => select.append(new Option(String(option), n)));
+          const chosen = options.indexOf(value);
+          select.value = chosen < 0 ? "" : chosen;
+          return [select, () => (select.value === "" ? undefined : options[select.value])];
+        }
+        if (type === "boolean") {
+          const select = document.createElement("select");
+          select.append(new Option("", ""), new Option("yes", "true"), new Option("no", "false"));
+          select.value = value === undefined ? "" : String(value);
+          return [select, () => (select.value === "" ? undefined : select.value === "true")];
+        }
+        if (type === "integer" || type === "number") {
+          const input = document.createElement("input");
+          input.type = "number";
+          input.step = type === "integer" ? 1 : "any";
+          input.value = value ?? "";
+          return [input, () => (input.value === "" ? undefined : Number(input.value))];
+        }
+        const area = document.createElement("textarea");
+        if (type === "string") {
+          area.rows = String(value ?? "").length > 60 ? 4 : 1;
+          area.value = value ?? "";
+          return [area, () => (area.value === "" ? undefined : area.value)];
+        }
+        // Anything else is shown as JSON. Text that is no JSON is taken as text.
+        area.rows = 3;
+        area.value = value === undefined ? "" : JSON.stringify(value, null, 2);
+        return [area, () => {
+          if (area.value.trim() === "") return undefined;
+          try {
+            return JSON.parse(area.value);
+          } catch (error) {
+            if (types.length === 0) return area.value;
+            throw new Error("it is not valid JSON");
+          }
+        }];
+      }
+
+      function show(found) {
+        proposal = found;
+        const { action, input, missing } = found;
+        const root = action.input_schema;
+        const required = root.required ?? [];
+        $("description").textContent = action.description;
+        $("action").textContent = `${action.namespace}/${action.name}`;
+        $("run").textContent = action.read_only ? "Run" : "Confirm and run";
+        $("fields").replaceChildren();
+        fields = [];
+        const names = Object.keys(root.properties ?? {});
+        names.sort((a, b) => required.includes(b) - required.includes(a));
+        const optional = document.createElement("details");
+        optional.append(Object.assign(document.createElement("summary"), { textContent: "More settings" }));
+        for (const name of names) {
+          const schema = resolve(root.properties[name], root);
+          const [element, read] = control(schema, input[name]);
+          const label = document.createElement("label");
+          label.className = missing.includes(name) ? "field missing" : "field";
+          const title = Object.assign(document.createElement("span"), { className: "name", textContent: name });
+          if (missing.includes(name)) title.textContent += ": please fill in";
+          const note = Object.assign(document.createElement("span"), {
+            className: "note", textContent: root.properties[name].description ?? "",
+          });
+          label.append(title, element, note);
+          fields.push({ name, read });
+          (required.includes(name) || name in input ? $("fields") : optional).append(label);
+        }
+        if (optional.children.length > 1) {
+          optional.className = "field";
+          $("fields").append(optional);
+        }
+        $("proposal").hidden = false;
+        $("fields").querySelector(".missing :is(input, select, textarea)")?.focus();
+      }
+
+      async function run(confirmed) {
+        const mine = turn;
+        const { action } = proposal;
+        const input = {};
+        for (const { name, read } of fields) {
+          try {
+            const value = read();
+            if (value !== undefined) input[name] = value;
+          } catch (error) {
+            return say(`${name}: ${error.message}`, true);
+          }
+        }
+        $("run").disabled = true;
+        say("Running…");
+        try {
+          const result = await invoke("command_run", {
+            plugin: action.namespace, action: action.name, input, confirmed,
+          });
+          if (mine !== turn) return;
+          clear();
+          say("Done.");
+          if (result !== null) {
+            $("result").textContent = typeof result === "string" ? result : JSON.stringify(result, null, 2);
+            $("result").hidden = false;
+          }
+        } catch (error) {
+          if (mine === turn) fail(error);
+        } finally {
+          $("run").disabled = false;
+        }
+      }
+
+      $("ask").addEventListener("submit", async (event) => {
+        event.preventDefault();
+        const mine = ++turn;
+        clear();
+        $("find").disabled = true;
+        say("Thinking…");
+        try {
+          const found = await invoke("command_propose", { request: $("request").value });
+          if (mine !== turn) return;
+          say(found ? "" : "I found no action for that.");
+          if (found) show(found);
+          // Only looks something up, and nothing is left to fill in.
+          if (found?.action.read_only && found.missing.length === 0) await run(false);
+        } catch (error) {
+          if (mine === turn) fail(error);
+        } finally {
+          $("find").disabled = false;
+        }
+      });
+
+      $("proposal").addEventListener("submit", (event) => {
+        event.preventDefault();
+        // Pressing the button is the confirmation.
+        run(true);
+      });
+
+      $("cancel").addEventListener("click", () => {
+        turn++;
+        clear();
+        $("request").focus();
+      });
+
       async function poll() {
-        if (!invoke) return;
         const show = (s) => s.state + (s.state === "downloading" && s.total
           ? ` ${Math.round((100 * s.downloaded) / s.total)}%` : "");
-        document.getElementById("llm").textContent = show(await invoke("llm_status"));
-        document.getElementById("asr").textContent = show(await invoke("transcription_status"));
+        $("llm").textContent = show(await invoke("llm_status"));
+        $("asr").textContent = show(await invoke("transcription_status"));
         setTimeout(poll, 1000);
       }
-      poll();
+
+      if (invoke) {
+        poll();
+      } else {
+        say("Open this page in the app.", true);
+        $("find").disabled = true;
+      }
     </script>
   </body>
 </html>

@@ -2,11 +2,13 @@
 //! fill) and reports how often a model gets each step right, and how long it takes.
 //! No action is run.
 //!
-//! `cargo run --release -- <model.gguf>... [--new] [--old] [--old-search] [--gpu-layers N] [--threads N] [--limit N]`
+//! `cargo run --release -- <model.gguf>... [--new] [--old] [--old-search] [--app] [--gpu-layers N] [--threads N] [--limit N]`
 //!
 //! `--new` uses the requests that the program was not tuned to. `--old` leaves out what
 //! the first round did not have: the other search, the check of values against the
 //! request, and the dates of the coming days. `--old-search` leaves out only the search.
+//! `--app` runs what the app itself uses, `LocalCommandManager`, instead of the copy here
+//! that the versions were tried out in; it reports only whole requests.
 //! `--gpu-layers` needs the feature `vulkan` or `cuda`.
 
 mod ground;
@@ -22,9 +24,12 @@ use std::time::Duration;
 
 use acx_core::plugins::builtin;
 use acx_core::{
-    Action, ActionDef, ActionManager, ActionQuery, AllowedActions, DocManager, LocalActionManager,
+    Action, ActionDef, ActionManager, ActionQuery, AllowedActions, AssistantSettings, CommandManager,
+    DocManager, LLMManager, LocalCommandManager, LocalActionManager,
     LocalDocManager, LocalPluginManager, MatchWords, Plugin, PluginManager, PluginSettings,
 };
+use acx_core::llm::{LlmConfig, LocalLLMManager};
+use acx_core::ModelFile;
 use llama_cpp_2::llama_backend::LlamaBackend;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -81,7 +86,7 @@ fn id(action: &Action) -> String {
     format!("{}/{}", action.namespace, action.name)
 }
 
-async fn registry(dir: &Path) -> Arc<dyn ActionManager> {
+async fn registry(dir: &Path) -> (Arc<dyn ActionManager>, Arc<LocalPluginManager>) {
     let docs: Arc<dyn DocManager> =
         Arc::new(LocalDocManager::open(&dir.join("app.db")).await.unwrap());
     let actions: Arc<dyn ActionManager> =
@@ -100,7 +105,12 @@ async fn registry(dir: &Path) -> Arc<dyn ActionManager> {
     }
     let made_up: Vec<ActionDef> = serde_json::from_str(include_str!("../actions.json")).unwrap();
     actions.add(made_up).await.unwrap();
-    actions
+    let settings = AssistantSettings {
+        allowed_actions: AllowedActions::parse(ALLOWED).unwrap(),
+        ..AssistantSettings::default()
+    };
+    manager.set_assistant(settings).await.unwrap();
+    (actions, Arc::new(manager))
 }
 
 /// The results of all queries, merged by rank (reciprocal rank fusion).
@@ -251,6 +261,60 @@ async fn run(llm: &mut Llm<'_>, actions: &dyn ActionManager, index: Option<&Inde
     }
 }
 
+/// Run the requests through the app's own code.
+async fn run_app(path: &Path, cases: &[Case], actions: Arc<dyn ActionManager>, plugins: Arc<LocalPluginManager>, threads: i32, gpu_layers: u32) -> Value {
+    let mut config = LlmConfig::new(path.parent().unwrap());
+    config.model = ModelFile::new("", path.file_name().unwrap().to_string_lossy());
+    config.threads = Some(threads);
+    config.gpu_layers = gpu_layers;
+    let llm = Arc::new(LocalLLMManager::start(config));
+    llm.wait_ready().await.expect("the model loads");
+    let today = chrono::NaiveDate::from_ymd_opt(2026, 12, 28).unwrap();
+    let commands = LocalCommandManager::new(actions, plugins, llm).with_today(today);
+    let (mut right, mut none, mut missing, mut errors) = ([0, 0], [0, 0], [0, 0], 0);
+    let (mut times, mut outcomes) = (Vec::new(), Vec::new());
+    for (n, case) in cases.iter().enumerate() {
+        let started = std::time::Instant::now();
+        let result = commands.propose(&case.request).await;
+        times.push(started.elapsed().as_secs_f64());
+        let (ok, answer) = match &result {
+            Ok(None) => (case.action.is_none(), json!(null)),
+            Ok(Some(p)) => {
+                let answer = match p.missing.is_empty() {
+                    true => json!({ "input": p.input }),
+                    false => json!({ "missing": p.missing }),
+                };
+                let ok = case.action == Some(id(&p.action)) && check(case, &p.action, &answer.to_string()).1;
+                (ok, json!({ "action": id(&p.action), "input": p.input, "missing": p.missing }))
+            }
+            Err(e) => {
+                errors += 1;
+                (false, json!({ "error": e.to_string() }))
+            }
+        };
+        let mut count = |of: &mut [usize; 2]| {
+            of[0] += ok as usize;
+            of[1] += 1;
+        };
+        count(&mut right);
+        if case.action.is_none() {
+            count(&mut none);
+        }
+        if !case.missing.is_empty() {
+            count(&mut missing);
+        }
+        eprintln!("{}/{} {} {} {answer}", n + 1, cases.len(), if ok { "ok" } else { "--" }, case.request);
+        outcomes.push(json!({ "request": case.request, "expected": case.action, "right": ok, "answer": answer, "seconds": times[n] }));
+    }
+    let share = |of: [usize; 2]| format!("{}/{}", of[0], of[1]);
+    json!({
+        "all right, start to end": share(right), "said none, when nothing fits": share(none),
+        "noticed a missing value": share(missing), "errors": errors,
+        "seconds": { "median": percentile(times.clone(), 0.5), "p90": percentile(times.clone(), 0.9), "most": percentile(times, 1.0) },
+        "outcomes": outcomes,
+    })
+}
+
 /// The value that a share `at` of the times stays under.
 fn percentile(mut times: Vec<f64>, at: f64) -> f64 {
     if times.is_empty() {
@@ -301,6 +365,7 @@ async fn main() {
     let cpus = std::thread::available_parallelism().map_or(8, |n| n.get());
     let mut threads = (cpus / 2).clamp(1, 8) as i32;
     let (mut new, mut old, mut old_search, mut gpu_layers) = (false, false, false, 0);
+    let mut app = false;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         let mut number = || args.next().and_then(|n| n.parse::<usize>().ok()).expect("a number");
@@ -308,6 +373,7 @@ async fn main() {
             "--threads" => threads = number() as i32,
             "--new" => new = true,
             "--old" => old = true,
+            "--app" => app = true,
             "--old-search" => old_search = true,
             "--gpu-layers" => gpu_layers = number() as u32,
             "--limit" => limit = number(),
@@ -323,7 +389,7 @@ async fn main() {
     .unwrap();
     let cases = &cases[..cases.len().min(limit)];
     let dir = tempfile::tempdir().unwrap();
-    let actions = registry(dir.path()).await;
+    let (actions, plugins) = registry(dir.path()).await;
     let index = match old || old_search {
         true => None,
         false => {
@@ -331,10 +397,21 @@ async fn main() {
             Some(Index::new(actions.list(&query).await.unwrap().items).await)
         }
     };
-    let mut backend = LlamaBackend::init().unwrap();
-    backend.void_logs();
     let results = Path::new(env!("CARGO_MANIFEST_DIR")).join("results");
     std::fs::create_dir_all(&results).unwrap();
+    if app {
+        for path in &models {
+            let mut summary = run_app(path, cases, actions.clone(), plugins.clone(), threads, gpu_layers).await;
+            let name = path.file_stem().unwrap().to_string_lossy();
+            let name = format!("{name}.{}-requests.app{}", if new { "new" } else { "first" }, if gpu_layers > 0 { "-gpu" } else { "" });
+            std::fs::write(results.join(format!("{name}.json")), serde_json::to_vec_pretty(&summary).unwrap()).unwrap();
+            summary.as_object_mut().unwrap().remove("outcomes");
+            println!("{name}, {threads} threads\n{}", serde_json::to_string_pretty(&summary).unwrap());
+        }
+        return;
+    }
+    let mut backend = LlamaBackend::init().unwrap();
+    backend.void_logs();
 
     for path in &models {
         let name = path.file_stem().unwrap().to_string_lossy();

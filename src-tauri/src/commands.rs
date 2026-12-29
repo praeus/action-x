@@ -7,8 +7,8 @@ use std::path::PathBuf;
 
 use acx_env::Variables;
 use acx_core::{
-    Action, ActionHit, ActionQuery, AllowedActions, AllowedHosts, AudioClip, Document, GenerateOptions, ListQuery, ModelStatus, Page, PluginInfo,
-    PluginSettings, Scope, SearchHit, Transcript,
+    Action, ActionHit, ActionQuery, AllowedAction, AllowedActions, AllowedHosts, AssistantSettings, AudioClip, Document, GenerateOptions, ListQuery, ModelStatus, Page, PluginInfo,
+    PluginSettings, Proposal, Scope, SearchHit, Transcript,
 };
 use futures::StreamExt;
 use serde::Serialize;
@@ -294,24 +294,86 @@ pub async fn plugin_exec(
 /// Install a plugin from a zip file or a folder, and load it. It may run only the
 /// `allowed_actions` it is given; the result tells which it asked for in vain. With
 /// the actions of `http`, it reaches only the `allowed_hosts`.
+///
+/// With `allow_assistant`, the assistant may use all of its actions. With
+/// `trust_read_only`, it does so without confirmation for those that the plugin says are
+/// read-only.
 #[tauri::command]
 pub async fn plugin_install(
     state: State<'_, AppState>,
     path: PathBuf,
     allowed_actions: Option<AllowedActions>,
     allowed_hosts: Option<AllowedHosts>,
+    allow_assistant: Option<bool>,
+    trust_read_only: Option<bool>,
 ) -> Result<PluginInfo> {
     let settings = PluginSettings {
         allowed_actions: allowed_actions.unwrap_or_default(),
         allowed_hosts: allowed_hosts.unwrap_or_default(),
+        trust_read_only: trust_read_only.unwrap_or_default(),
         ..PluginSettings::default()
     };
-    state.0.plugins().install(&path, settings).await
+    let plugins = state.0.plugins();
+    let info = plugins.install(&path, settings).await?;
+    if allow_assistant.unwrap_or_default() {
+        let mut assistant = plugins.assistant().await?;
+        let plugin = info.name.clone();
+        assistant.allowed_actions.allow(AllowedAction::AllOf { plugin });
+        plugins.set_assistant(assistant).await?;
+    }
+    Ok(info)
+}
+
+// ----- commands in natural language --------------------------------------
+
+/// The action for a request such as "email Bob that I'm late", or null if none fits.
+/// Runs nothing.
+#[tauri::command]
+pub async fn command_propose(
+    state: State<'_, AppState>,
+    request: String,
+) -> Result<Option<Proposal>> {
+    state.0.commands().propose(&request).await
+}
+
+/// Run a proposed action, with the limits of the assistant. One that is not `read_only`
+/// fails with `not_confirmed` unless the user has `confirmed` it.
+#[tauri::command]
+pub async fn command_run(
+    state: State<'_, AppState>,
+    plugin: String,
+    action: String,
+    input: Option<Value>,
+    confirmed: Option<bool>,
+) -> Result<Value> {
+    let input = input.unwrap_or_else(|| json!({}));
+    let confirmed = confirmed.unwrap_or_default();
+    let plugins = state.0.plugins();
+    plugins
+        .exec_as_assistant(&plugin, &action, input, confirmed)
+        .await
+}
+
+/// What the assistant may use.
+#[tauri::command]
+pub async fn assistant_get(state: State<'_, AppState>) -> Result<AssistantSettings> {
+    state.0.plugins().assistant().await
+}
+
+/// Replace what the assistant may use, and save it in `plugins.json`. What `settings`
+/// leaves out gets the default.
+#[tauri::command]
+pub async fn assistant_set(
+    state: State<'_, AppState>,
+    settings: AssistantSettings,
+) -> Result<()> {
+    state.0.plugins().set_assistant(settings).await
 }
 
 // ----- env ---------------------------------------------------------------
 //
-// `plugin` is the one that owns the variables.
+// `plugin` is the one that owns the variables, or `global` for those that every plugin
+// and the assistant can read.
 
 /// All of a plugin's variables, by name.
 #[tauri::command]

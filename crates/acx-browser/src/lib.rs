@@ -26,7 +26,8 @@ pub struct Page {
 
 /// Browser windows, one for each plugin that opens one. The UI implements it.
 ///
-/// `plugin` is the one asking, and a method acts only on its window. Windows
+/// `plugin` is the one asking, or [`ASSISTANT`](acx_surface::ASSISTANT), and a method
+/// acts only on its window. Windows
 /// should not share cookies or storage, so that no plugin can use a site that
 /// the user signed in to for another.
 ///
@@ -126,6 +127,7 @@ impl Plugin for BrowserPlugin {
                 "Get the address, title and text of the open web page",
             )
             .returning::<Page>()
+            .read_only()
             .phrases(&["read this web page"]),
             PluginAction::taking::<Click>("click", "Click something on the open web page"),
             PluginAction::taking::<Fill>("fill", "Type into a field of the open web page"),
@@ -142,7 +144,7 @@ impl Plugin for BrowserPlugin {
     }
 
     async fn exec(&self, ctx: &ExecContext, action: &str, input: Value) -> Result<Value> {
-        let plugin = ctx.caller();
+        let plugin = ctx.caller_name();
         match action {
             "open" => {
                 let Open { url } = parse_input(input)?;

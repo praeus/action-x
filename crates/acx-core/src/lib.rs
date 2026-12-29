@@ -7,6 +7,7 @@
 //! * `LocalLLMManager` (feature `llm`): llama.cpp.
 //! * `LocalTranscriptionManager` (feature `transcription`): sherpa-onnx +
 //!   SenseVoice.
+//! * [`LocalCommandManager`]: finds actions for requests, with the LLM.
 //! * [`LocalManager`] wires them together behind the [`Manager`] trait.
 //!
 //! The surface (traits, types, [`Error`]) is re-exported here, so users of
@@ -14,6 +15,7 @@
 //! consumes the services should depend on `acx-surface` alone.
 
 pub mod actions;
+pub mod commands;
 pub mod config;
 mod db;
 pub mod docs;
@@ -27,6 +29,7 @@ pub mod transcription;
 pub use acx_surface::*;
 pub use acx_surface::{error, status};
 pub use actions::LocalActionManager;
+pub use commands::LocalCommandManager;
 pub use config::Folders;
 pub use docs::LocalDocManager;
 pub use manager::{LocalManager, ManagerConfig};

@@ -6,8 +6,7 @@ edition = "2021"
 license = "Apache-2.0"
 publish = false
 
-# Its own workspace, because it turns on a feature of llama-cpp-2 that the app does
-# not use yet.
+# Its own workspace, so that graphics card features can be turned on for it alone.
 [workspace]
 
 [features]
@@ -16,10 +15,11 @@ cuda = ["llama-cpp-2/cuda"]
 
 [dependencies]
 acx-browser = { path = "../../crates/acx-browser" }
-acx-core = { path = "../../crates/acx-core", default-features = false }
+acx-core = { path = "../../crates/acx-core", default-features = false, features = ["llm"] }
 acx-env = { path = "../../crates/acx-env" }
 acx-forms = { path = "../../crates/acx-forms" }
 acx-http = { path = "../../crates/acx-http" }
+chrono = { version = "0.4", default-features = false }
 jsonschema = { version = "0.66", default-features = false }
 libsql = { version = "0.10", default-features = false, features = ["core"] }
 llama-cpp-2 = { version = "=0.1.161", default-features = false, features = ["common"] }

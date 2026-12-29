@@ -196,6 +196,15 @@ impl Instance {
     }
 }
 
+impl WasmPlugin {
+    /// Drop what the plugin says about which of its actions are read-only.
+    pub fn forget_read_only(&mut self) {
+        for action in &mut self.config.actions {
+            action.spec.read_only = false;
+        }
+    }
+}
+
 #[async_trait]
 impl Plugin for WasmPlugin {
     fn get_config(&self) -> PluginConfig {

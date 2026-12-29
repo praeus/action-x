@@ -5,6 +5,7 @@ use std::pin::Pin;
 use async_trait::async_trait;
 use futures::{Stream, StreamExt};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 use crate::{Error, ModelStatus, Result};
 
@@ -28,6 +29,11 @@ pub struct GenerateOptions {
     pub seed: Option<u32>,
     /// Send the prompt to the model as is, without the chat template.
     pub raw: bool,
+    /// Only generate JSON that satisfies this JSON Schema. A `$ref` can only point
+    /// into the `$defs` at its root. Limits on numbers and some other keywords are
+    /// not enforced, so validate the answer too. Generation fails if the JSON does
+    /// not fit in `max_tokens`.
+    pub json_schema: Option<Value>,
 }
 
 impl Default for GenerateOptions {
@@ -40,6 +46,7 @@ impl Default for GenerateOptions {
             top_p: 0.95,
             seed: None,
             raw: false,
+            json_schema: None,
         }
     }
 }
@@ -60,6 +67,11 @@ impl GenerateOptions {
 
     pub fn system(mut self, system: impl Into<String>) -> Self {
         self.system = Some(system.into());
+        self
+    }
+
+    pub fn json_schema(mut self, schema: Value) -> Self {
+        self.json_schema = Some(schema);
         self
     }
 }

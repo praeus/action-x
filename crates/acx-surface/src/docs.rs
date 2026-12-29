@@ -49,6 +49,9 @@ pub enum ListScope {
     /// two results.
     #[default]
     Both,
+    /// Every namespace. Not for plugins, which see only their own documents and the
+    /// global ones.
+    All,
 }
 
 /// How to compare a field in a [`FieldFilter`].
@@ -152,7 +155,7 @@ pub(crate) fn default_limit() -> u32 {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 pub struct ListQuery {
-    /// The caller's namespace, the global one, or both (the default).
+    /// The caller's namespace, the global one, both (the default), or every one.
     #[serde(default)]
     pub scope: ListScope,
     /// Only documents of this schema.
@@ -251,7 +254,8 @@ pub struct SearchHit {
 /// says whether a single document is in that namespace or in the global one,
 /// which all callers share; there is no fallback from one to the other.
 /// [`DocManager::list`] and [`DocManager::search`] cover either or both, as
-/// [`ListQuery::scope`] says, and never any other namespace.
+/// [`ListQuery::scope`] says, or every namespace with [`ListScope::All`]. It is up to
+/// whoever calls this for a plugin to refuse that one.
 ///
 /// Namespaces and names may hold only ASCII letters, digits, `-` and `_`. The
 /// namespace [`GLOBAL_NAMESPACE`](crate::GLOBAL_NAMESPACE) (`"global"`) is

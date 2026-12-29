@@ -2,6 +2,8 @@
 //! local llama.cpp implementation.
 
 #[cfg(feature = "llm")]
+mod grammar;
+#[cfg(feature = "llm")]
 mod local;
 
 pub use acx_surface::llm::*;
