@@ -36,8 +36,8 @@ hound = "3.5"
 # Static on desktop (see .cargo/config.toml for the Windows CRT setting);
 # always shared on Android, where its .so files are copied into jniLibs.
 sherpa-onnx = { version = "2.0", optional = true }
-# `common` turns JSON Schemas into grammars.
-llama-cpp-2 = { version = "0.1.161", optional = true, default-features = false, features = ["common"] }
+# Not `common`: see src/llm/grammar.rs.
+llama-cpp-2 = { version = "0.1.161", optional = true, default-features = false }
 
 bytes = { version = "1", optional = true }
 time = { version = "0.3", optional = true, features = ["formatting", "macros"] }

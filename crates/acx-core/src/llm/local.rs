@@ -283,11 +283,12 @@ impl Picker {
             .ok_or_else(|| Error::Llm("no token was sampled".into()))
     }
 
-    fn accept(&mut self, token: LlamaToken) -> Result<()> {
+    /// Go on to the next token. If the grammar did not allow this one, llama.cpp ends
+    /// the program, so it has to come from [`Picker::pick`].
+    fn accept(&mut self, token: LlamaToken) {
         self.sampler.accept(token);
-        match &mut self.grammar {
-            Some(grammar) => grammar.try_accept(token).map_err(llm_err),
-            None => Ok(()),
+        if let Some(grammar) = &mut self.grammar {
+            grammar.accept(token);
         }
     }
 }
@@ -373,7 +374,7 @@ fn generate(model: &LlamaModel, config: &LlmConfig, request: Request) -> Result<
             finished = true;
             break;
         }
-        picker.accept(token)?;
+        picker.accept(token);
         let piece = utf8.push(&vocab.token_to_piece(token, false, None));
         if !piece.is_empty() && out.blocking_send(Ok(piece)).is_err() {
             return Ok(()); // the caller stopped listening
