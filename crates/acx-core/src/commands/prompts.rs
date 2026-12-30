@@ -28,7 +28,7 @@ pub fn queries(request: &str) -> Question {
         "type": "array", "minItems": 2, "maxItems": 4,
         "items": { "type": "string", "minLength": 3, "maxLength": 40 }
     });
-    question(system, request.to_owned(), schema, 100)
+    question(system, request.to_owned(), schema, 250)
 }
 
 /// Asks for the number of one of the actions, from 1, or `none`. This is no JSON: held to

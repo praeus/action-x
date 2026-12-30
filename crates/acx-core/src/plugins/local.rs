@@ -125,7 +125,7 @@ impl LocalPluginManager {
             .get_or_insert(DEFAULT_TIMEOUT_SECONDS);
         plugin.limit_memory(*settings.max_memory_mb.get_or_insert(DEFAULT_MAX_MEMORY_MB));
         if !settings.trust_read_only {
-            plugin.forget_read_only();
+            plugin.distrust_read_only();
         }
         let not_granted = folder.not_granted(&settings.allowed_actions);
         self.load(Arc::new(plugin), settings).await?;

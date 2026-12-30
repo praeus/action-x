@@ -324,8 +324,10 @@ impl Picker {
                 ))
             }
         };
+        // llama.cpp refuses some, such as those with too many repetitions.
+        let refused = |e| Error::InvalidSchema(format!("no grammar: {e}"));
         let grammar = grammar
-            .map(|grammar| LlamaSampler::grammar(model, &grammar, "root").map_err(llm_err))
+            .map(|grammar| LlamaSampler::grammar(model, &grammar, "root").map_err(refused))
             .transpose()?;
         Ok(Self {
             sampler: sampler(options),
