@@ -9,6 +9,8 @@ license.workspace = true
 default = ["llm", "transcription", "wasm"]
 # Local LLM backed by llama.cpp.
 llm = ["dep:llama-cpp-2"]
+# Runs the LLM on the graphics card, through Vulkan. See "Building" in the README.
+vulkan = ["llm", "llama-cpp-2/vulkan"]
 # Local speech-to-text backed by sherpa-onnx + SenseVoice.
 transcription = ["dep:sherpa-onnx"]
 # Plugins in WASM components, run by Wasmtime, and installing them.
