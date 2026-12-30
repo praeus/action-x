@@ -15,3 +15,6 @@ LLAMA_STATIC_CRT = "1"
 # default runtime (/MD) wins over the /MT flag above.
 CMAKE_MSVC_RUNTIME_LIBRARY = "MultiThreaded"
 CMAKE_POLICY_DEFAULT_CMP0091 = "NEW"
+# Only read for 64-bit ARM Android. Makes the LLM nearly 3 times as fast there, but it
+# does not run on phones without these features: see `check_processor` in acx-core.
+GGML_CPU_ARM_ARCH = "armv8.2-a+dotprod+i8mm"

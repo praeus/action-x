@@ -398,7 +398,7 @@ Stream<String>` (dropping the stream stops generation). `GenerateOptions` has
 system prompt, max tokens, temperature/top-k/top-p, seed, `raw` to skip the
 chat template, and `json_schema` or `choices`. On start a tokio task downloads the model if needed
 (on desktop Qwen3.5-4B Q4_K_M, ~2.7 GB, which needs about 4.5 GB of memory; on Android
-Qwen2.5-0.5B-Instruct Q4_K_M, ~490 MB) and loads it, and then
+Qwen3.5-2B Q4_K_M, ~1.3 GB, which needs about 2.7 GB of memory) and loads it, and then
 serves queued requests one at a time. `status()` reports
 pending/downloading (with progress)/loading/ready/failed; requests made
 before the model is ready wait for it.
@@ -511,6 +511,11 @@ and with paths over 260 characters:
 $env:CMAKE_GENERATOR = "Ninja"
 $env:CARGO_TARGET_DIR = "C:\axv"
 ```
+
+On 64-bit ARM Android, llama.cpp is built for processors with `dotprod` and `i8mm`
+(`GGML_CPU_ARM_ARCH` in `.cargo/config.toml`). Phones with ARMv9 processors, which came
+out from 2022 on, have both; many cheaper ones do not. There the app runs, but the LLM
+reports that the processor is too old.
 
 ## Tests
 

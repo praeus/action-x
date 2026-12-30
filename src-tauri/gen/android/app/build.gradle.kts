@@ -85,10 +85,13 @@ apply(from = file("tauri.build.gradle.kts"))
 // sherpa-onnx's build script downloads its prebuilt Android libraries
 // (libsherpa-onnx-c-api.so, libonnxruntime.so) into the Cargo target
 // directory, but only copies them into jniLibs when the target directory sits
-// inside src-tauri. This workspace keeps target/ at the repository root, so
-// copy them after each Rust build. (libc++_shared.so is copied by
+// inside src-tauri. This workspace keeps target/ at the repository root, unless
+// CARGO_TARGET_DIR says otherwise, so copy them after each Rust build. Without
+// them the app crashes when it starts. (libc++_shared.so is copied by
 // src-tauri/build.rs.)
-val cargoTargetDir = file("../../../../target")
+val cargoTargetDir = file("../../..").resolve(
+    providers.environmentVariable("CARGO_TARGET_DIR").getOrElse("../target")
+)
 val jniLibsDir = file("src/main/jniLibs")
 val androidAbiTriples = mapOf(
     "arm64-v8a" to "aarch64-linux-android",
@@ -104,13 +107,18 @@ tasks.matching { it.name.startsWith("rustBuild") }.configureEach {
     val jniLibs = jniLibsDir
     val abiTriples = androidAbiTriples.toMap()
     doLast {
+        var copied = 0
         for ((abi, triple) in abiTriples) {
             val libs = targetDir.resolve("$triple/$profile").listFiles { f ->
                 f.name == "libsherpa-onnx-c-api.so" || f.name == "libonnxruntime.so"
             } ?: continue
             for (lib in libs) {
                 lib.copyTo(jniLibs.resolve("$abi/${lib.name}"), overwrite = true)
+                copied++
             }
+        }
+        if (copied == 0) {
+            throw GradleException("no sherpa-onnx libraries for Android in $targetDir")
         }
     }
 }
