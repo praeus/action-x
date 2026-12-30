@@ -6,9 +6,10 @@ integrations include Facebook, Gmail, Reddit and LiveJournal.
 
 What exists so far is the base: a namespaced document store with search
 (DocManager), a registry of actions (ActionManager), plugins that implement
-actions (PluginManager), a local LLM (llama.cpp) and speech-to-text
-(sherpa-onnx + SenseVoice). Plugins are written in Rust and compiled in, or in
-WASM and installed. Choosing actions from commands comes later.
+actions (PluginManager), a local LLM (llama.cpp), speech-to-text
+(sherpa-onnx + SenseVoice), and finding the action for a written request with
+the LLM (CommandManager). Plugins are written in Rust and compiled in, or in
+WASM and installed. Speech is not connected to commands yet.
 
 The project started as a copy of
 [template-app](https://github.com/praeus/template-app).
@@ -17,7 +18,8 @@ The project started as a copy of
 
 ```
 crates/acx-surface/   the service surface: Manager, DocManager, ActionManager,
-                      PluginManager, LLMManager, TranscriptionManager traits, their types and Error
+                      PluginManager, LLMManager, TranscriptionManager,
+                      CommandManager traits, their types and Error
                       (no native deps; share this with UIs, clients, other crates)
 crates/acx-core/      local implementations (no Tauri dependency); re-exports the surface
   src/manager.rs      LocalManager + ManagerConfig
@@ -26,18 +28,20 @@ crates/acx-core/      local implementations (no Tauri dependency); re-exports th
   src/plugins/        LocalPluginManager, and the built-in DocPlugin and
                       ActionPlugin; wasm/ loads, runs and installs WASM plugins
   src/config.rs       config.json
-  src/llm/            LocalLLMManager (llama.cpp)
+  src/llm/            LocalLLMManager (llama.cpp), and grammars from JSON Schemas
+  src/commands/       LocalCommandManager
   src/transcription/  LocalTranscriptionManager (sherpa-onnx)
   src/models.rs       model download
-  tests/              docs, actions, plugins, wasm, llm, transcription and
-                      manager tests
+  tests/              docs, actions, plugins, wasm, llm, transcription, commands
+                      and manager tests
 wit/plugin.wit        the interfaces between the app and WASM plugins
 plugins/hello/        a sample WASM plugin
 crates/acx-*/         the others are plugins, a crate each (see "Plugin crates")
 crates/acx-testing/   runs a plugin as the app would, for the tests of those crates
 src-tauri/            the Tauri app: starts LocalManager, exposes it as commands
   gen/android/        generated Android project (`tauri android init`)
-ui/                   placeholder frontend (static HTML)
+ui/                   a simple frontend (static HTML): type a request, confirm, see the result
+tools/command-bench/  measures how well a model turns requests into actions
 ```
 
 ## Services
@@ -52,7 +56,7 @@ trait.
 Everything is reached through `Manager`, whose sub-managers are trait objects:
 `docs()` → `DocManager`, `actions()` → `ActionManager`, `plugins()` →
 `PluginManager`, `llm()` → `LLMManager`, `transcription()` →
-`TranscriptionManager`. All methods are async (tokio). `LocalManager` runs
+`TranscriptionManager`, `commands()` → `CommandManager`. All methods are async (tokio). `LocalManager` runs
 them in-process; `LocalManager::from_parts` accepts any implementations, so a
 client for a remote service can replace a local one later.
 
@@ -72,12 +76,12 @@ a scope that says where to act:
 - Operations on one document take a `Scope`: `namespace` or `global`. There is
   no fallback from one to the other.
 - `list` and `search` take a `ListScope` in their `ListQuery`: `namespace`,
-  `global` or `both` (the default). With `both`, a name used in both places
-  gives two results.
+  `global`, `both` (the default) or `all`, which covers every namespace. A name used
+  in several places gives several results.
 
 The namespace is trusted: DocManager does not check who is calling. The UI may
 use any namespace. Actions of plugins reach only documents in their own namespace or
-the global one: see PluginManager.
+the global one, and cannot use `all`: see PluginManager.
 
 Namespaces and names may contain only ASCII letters, digits, hyphens and
 underscores, and are case-sensitive. Schemas are shared by all namespaces.
@@ -111,6 +115,8 @@ known about them; PluginManager runs them. An action has:
 - an optional **created date** (`created_at`, Unix milliseconds), given by
   whoever supplies the action; it can be sorted by, and actions without one come
   last
+- **`read_only`**, for an action that only looks things up. The assistant may run it
+  without asking the user. The default is false
 - a **config**, a JSON object internal to the action, which only `get_config`
   returns
 
@@ -131,7 +137,8 @@ ActionManager does not check who is asking. Once registered, an action cannot be
 
 `search` covers names, descriptions and phrases, and ranks matches in phrases
 highest. By default every word must match, as for documents. With `match` set
-to `any`, one is enough, so a whole spoken sentence can find its action.
+to `any`, one is enough, so a whole spoken sentence can find its action, and other
+forms of an English word match too (`emails` finds `email`).
 
 Everything is in memory. Plugins register their actions on every start.
 
@@ -147,6 +154,8 @@ namespace of its actions, so the action `get` of the plugin `docs` is `docs/get`
 | `load_folder(folder, settings)` | loads a WASM plugin from a folder |
 | `install(source, settings)` | copies a WASM plugin from a zip file or folder into the plugins folder, lists it in `plugins.json`, and loads it |
 | `exec(plugin, action, input)` | runs any action for the UI or other trusted code |
+| `exec_as_assistant(plugin, action, input, confirmed)` | runs an action that the assistant picked, with its limits |
+| `assistant()`, `set_assistant(settings)` | what the assistant may use; setting it also saves it in `plugins.json` |
 
 `exec` checks the input against the action's input schema before the plugin sees
 it, and the result against the output schema. Plugins cannot be unloaded.
@@ -158,6 +167,21 @@ runs its own actions this way must list those too. It also decides which actions
 the plugin sees through `actions/get`, `actions/list` and `actions/search`. When
 one plugin's action runs another's, each is held to its own plugin's list. The UI
 is not limited.
+
+**The assistant** is the LLM picking actions for the user. It is limited as if it were
+a plugin, with its own `allowed_actions` and `allowed_hosts`, but it has no namespace:
+
+- An action that is not `read_only` fails with `not_confirmed` until the user agrees to
+  run it with that input.
+- `docs` actions work on global documents, and on those of any plugin when the input has
+  a `namespace`, which plugins may not give. `docs/list` and `docs/search` cover every
+  namespace.
+- It reads global variables, and no plugin's. It has no secrets: the actions of
+  `secrets` fail for it even if it is allowed them.
+- A plugin's action that it runs is still limited to what that plugin may use.
+
+By default it may use `docs/*`, `http/*`, `browser/*`, `forms/*`, `env/get` and
+`env/list`, and no hosts. No plugin can be named `assistant`.
 
 **Documents.** A plugin reads and writes documents by running the actions of
 `docs`. These act for whoever runs them, so `gmail/send_mail` reaches documents
@@ -241,7 +265,8 @@ too, or they are downloaded again.
       "max_memory_mb": 128
     },
     { "internal": "my_rust_plugin" }
-  ]
+  ],
+  "assistant": { "allowed_actions": ["docs/*", "http/*", "gmail/*"], "allowed_hosts": ["example.com"] }
 }
 ```
 
@@ -258,6 +283,13 @@ too, or they are downloaded again.
 - `max_memory_mb` limits the memory of a WASM plugin. The default is 256, or 64 on
   Android. It applies to each running instance, so calls that run at the same time can
   each use that much. An `internal` plugin cannot have it.
+- `trust_read_only` believes a WASM plugin about which of its actions are `read_only`.
+  Otherwise the assistant asks before running any of them. An `internal` plugin cannot
+  have it, as it is always believed.
+- `assistant` is what the assistant may use. What it leaves out, or all of it if it is not
+  there, has the defaults given under PluginManager. If the file cannot be read, the
+  assistant may use nothing. A new plugin has to be added here before the assistant can
+  use it.
 
 An entry that cannot be loaded is logged and skipped.
 
@@ -275,7 +307,7 @@ A plugin is a folder of these files. See `plugins/hello` for an example.
 |---|---|
 | `plugin.json` | `name`, and optionally `requested_actions` and `config` for all actions |
 | `metadata.json` | `version`, `description`, `author`, `created_at`, all optional |
-| `actions.json` | a list of actions: `name`, `wasm` (the binary), `target` (what the binary calls the action), `description`, `phrases`, `input_schema`, `output_schema`, `created_at`, `config`, `ephemeral` |
+| `actions.json` | a list of actions: `name`, `wasm` (the binary), `target` (what the binary calls the action), `description`, `phrases`, `input_schema`, `output_schema`, `read_only`, `created_at`, `config`, `ephemeral` |
 | `*.wasm` | WASM components that implement the world in `wit/plugin.wit` |
 
 A binary exports `exec(target, input)`. The app gives it `exec` to run other
@@ -309,7 +341,7 @@ cargo run -p acx-core --no-default-features --features wasm --example package_pl
 ```
 
 ```js
-await invoke("plugin_install", { path: "C:/.../plugins/hello/dist/hello.zip", allowedActions: ["docs/create"] });
+await invoke("plugin_install", { path: "C:/.../plugins/hello/dist/hello.zip", allowedActions: ["docs/create"], allowAssistant: true });
 await invoke("plugin_exec", { plugin: "hello", action: "greet", input: { name: "Bob" } }); // "Hello, Bob!"
 ```
 
@@ -338,7 +370,8 @@ installations to list it. The app has these, all on by default:
 - **`env`** holds virtual environment variables for each plugin. `set` keeps a value until
   the app closes, or with `"persist": true` saves it to `env.json` in the data folder:
   `{ "<plugin>": { "<name>": "<value>" } }`. An unsaved value overrides a saved one until
-  the app closes. The UI uses the `env_*` commands.
+  the app closes. The UI uses the `env_*` commands. Those under `global` can be read by
+  every plugin, with `"scope": "global"`, and by the assistant. Only the UI can set them.
 - **`secrets`** uses the credential store of the OS, through the `keyring` crate:
   Credential Manager, Keychain, the Secret Service or the Android Keystore. Windows
   holds at most 2560 bytes per secret. Secrets cannot be listed.
@@ -362,12 +395,44 @@ See [SECURITY.md](SECURITY.md) for the known gaps.
 
 `prompt(text, options) -> String` and `prompt_stream(text, options) ->
 Stream<String>` (dropping the stream stops generation). `GenerateOptions` has
-system prompt, max tokens, temperature/top-k/top-p, seed, and `raw` to skip the
-chat template. On start a tokio task downloads the model if needed
-(Qwen2.5-0.5B-Instruct Q4_K_M, ~490 MB), loads it on the blocking pool, then
+system prompt, max tokens, temperature/top-k/top-p, seed, `raw` to skip the
+chat template, and `json_schema` or `choices`. On start a tokio task downloads the model if needed
+(on desktop Qwen3.5-4B Q4_K_M, ~2.7 GB, which needs about 4.5 GB of memory; on Android
+Qwen2.5-0.5B-Instruct Q4_K_M, ~490 MB), loads it on the blocking pool, then
 serves queued requests one at a time. `status()` reports
 pending/downloading (with progress)/loading/ready/failed; requests made
 before the model is ready wait for it.
+
+With `json_schema`, the answer is JSON that follows the schema. The schema becomes a GBNF
+grammar, and only tokens that it allows are generated. Limits on numbers, formats other
+than dates and times, and all but simple patterns are not enforced, so validate the
+answer. With `choices` it is one of the given texts. Models that can think before they answer are told not to.
+
+### CommandManager
+
+`propose(request)` finds the action for a request such as "email Bob that I'm late". It
+returns the action with its input and the names of the required parameters that the
+request does not give, or nothing if no action fits. It runs nothing: once the user has
+filled in what is missing and has confirmed, pass the action to
+`PluginManager::exec_as_assistant`.
+
+1. The LLM writes two to four search queries.
+2. ActionManager searches for those and for the request itself, among the actions that
+   the assistant may use. The results are merged by rank, and the best five kept.
+3. The LLM picks one of them, or none.
+4. The LLM fills in the parameters, following the action's input schema. If it says that
+   required ones are missing, it is asked for those that it can fill in. Input that does not satisfy the schema is asked for once more.
+5. Values that share no word with the request were made up. Optional ones are dropped,
+   and required ones count as missing.
+
+One request gives one action. The check in the last step knows English only.
+`tools/command-bench` measures all this with sample requests; run it after changing the
+prompts, the search or the model:
+
+```
+cd tools/command-bench
+cargo run --release -- path/to/model.gguf --app        # and once more with --new
+```
 
 ### TranscriptionManager
 
@@ -386,6 +451,7 @@ Models are downloaded to the models folder and loaded from it: see
 `schema_put/get/delete/list`, `doc_create/get/set/get_field/set_field/
 remove_field/merge_upsert/exists/delete/verify/list/search`,
 `action_get/list/search`, `plugin_list`, `plugin_exec`, `plugin_install`,
+`command_propose`, `command_run`, `assistant_get/set`,
 `env_list/set/delete`, `secret_set/exists/delete`, `llm_status`,
 `llm_prompt`, `llm_prompt_stream` (streams `{event: "token" | "done" |
 "error"}` over a `Channel`), `transcription_status`, `transcribe` (samples +
@@ -393,8 +459,8 @@ sample rate), `transcribe_wav`. The `doc_*`
 commands take a `namespace` and an optional `scope` (default `namespace`);
 `doc_list` and `doc_search` take the scope in `query`. `action_list` and
 `action_search` take an optional `namespace` filter in `query`. `plugin_exec`
-runs any action. Errors are
-`{kind, message, details}`.
+runs any action, and `command_run` one that the assistant proposed, with its limits.
+Errors are `{kind, message, details}`.
 
 ```js
 const { invoke, Channel } = window.__TAURI__.core;
@@ -402,6 +468,9 @@ await invoke("doc_merge_upsert", { namespace: "notes", name: "n1", patch: { titl
 const page = await invoke("doc_search", { namespace: "notes", text: "hi", query: { limit: 20 } });
 const hits = await invoke("action_search", { text: "send an email to Bob", query: { match: "any" } });
 const doc = await invoke("plugin_exec", { plugin: "docs", action: "create", input: { contents: { title: "Hi" } } });
+const found = await invoke("command_propose", { request: "save a note that says hi" });
+// { action, input, missing }, or null. Show it to the user, and then:
+await invoke("command_run", { plugin: found.action.namespace, action: found.action.name, input: found.input, confirmed: true });
 const onEvent = new Channel();
 onEvent.onmessage = (m) => m.event === "token" && console.log(m.data);
 await invoke("llm_prompt_stream", { prompt: "Hello", onEvent });

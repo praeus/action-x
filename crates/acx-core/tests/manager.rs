@@ -222,7 +222,9 @@ fn all_services_start_and_answer() {
         let dir = tempfile::tempdir().unwrap();
         let mut config = ManagerConfig::new(dir.path());
         // Reuse the models the other tests downloaded.
-        config.llm.as_mut().unwrap().model_dir = common::model_dir();
+        let llm = config.llm.as_mut().unwrap();
+        llm.model_dir = common::model_dir();
+        llm.model = acx_core::llm::LlmConfig::small_model();
         config.transcription.as_mut().unwrap().model_dir = common::model_dir();
         let manager = LocalManager::start(config).await.unwrap();
 

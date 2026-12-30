@@ -2,9 +2,10 @@
 //! the OS, separate for each plugin.
 //!
 //! A secret belongs to a namespace, which is the name of a plugin. The actions
-//! have no parameter for it: they use [`ExecContext::caller`], which
+//! have no parameter for it: they use [`ExecContext::namespace`], which
 //! `PluginManager` sets and a plugin written in WASM cannot influence. Plugins
-//! written in Rust are part of the app and are trusted not to go around this.
+//! written in Rust are part of the app and are trusted not to go around this. The
+//! assistant has no namespace, so for it every action fails.
 //!
 //! [`SecretStore`] is for the app's own code, which may use any namespace.
 
@@ -101,7 +102,7 @@ impl Plugin for SecretsPlugin {
     }
 
     async fn exec(&self, ctx: &ExecContext, action: &str, input: Value) -> Result<Value> {
-        let plugin = ctx.caller();
+        let plugin = ctx.namespace()?;
         match action {
             "get" => {
                 let Target { name } = parse_input(input)?;

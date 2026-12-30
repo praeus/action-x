@@ -566,10 +566,14 @@ impl Sql {
     /// Only the documents `scope` covers for a caller in `namespace`.
     fn scope(&mut self, namespace: &str, scope: ListScope) -> Result<()> {
         validate_namespace(namespace)?;
+        if scope == ListScope::All {
+            return Ok(());
+        }
         let (condition, namespaces) = match scope {
             ListScope::Namespace => ("d.namespace = ?", vec![namespace]),
             ListScope::Global => ("d.namespace = ?", vec![GLOBAL_NAMESPACE]),
             ListScope::Both => ("d.namespace IN (?, ?)", vec![namespace, GLOBAL_NAMESPACE]),
+            ListScope::All => unreachable!("handled above"),
         };
         self.and(condition);
         self.params.extend(

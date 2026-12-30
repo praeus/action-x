@@ -16,10 +16,14 @@ use llama_cpp_2::llama_batch::LlamaBatch;
 use llama_cpp_2::model::params::LlamaModelParams;
 use llama_cpp_2::model::{LlamaChatMessage, LlamaChatTemplate, LlamaModel};
 use llama_cpp_2::sampling::LlamaSampler;
+use llama_cpp_2::token::data::LlamaTokenData;
+use llama_cpp_2::token::data_array::LlamaTokenDataArray;
+use llama_cpp_2::token::LlamaToken;
 use serde::{Deserialize, Serialize};
 use tokio::sync::{mpsc, watch};
 use tokio_stream::wrappers::ReceiverStream;
 
+use super::grammar;
 use super::{GenerateOptions, LLMManager, TokenStream};
 use crate::models::{ensure_files, wait_ready};
 use crate::{Error, ModelFile, ModelStatus, Result};
@@ -45,8 +49,22 @@ pub struct LlmConfig {
 }
 
 impl LlmConfig {
-    /// Qwen2.5 0.5B Instruct (Q4_K_M, ~490 MB): small enough for phones.
+    /// Qwen3.5 4B (Q4_K_M, ~2.7 GB) on desktop. On Android Qwen2.5 0.5B Instruct
+    /// (Q4_K_M, ~490 MB), which is small enough for any phone but often picks the
+    /// wrong action.
     pub fn default_model() -> ModelFile {
+        if cfg!(target_os = "android") {
+            Self::small_model()
+        } else {
+            ModelFile::new(
+                "https://huggingface.co/unsloth/Qwen3.5-4B-GGUF/resolve/main/Qwen3.5-4B-Q4_K_M.gguf",
+                "Qwen3.5-4B-Q4_K_M.gguf",
+            )
+        }
+    }
+
+    /// Qwen2.5 0.5B Instruct (Q4_K_M, ~490 MB).
+    pub fn small_model() -> ModelFile {
         ModelFile::new(
             "https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF/resolve/main/qwen2.5-0.5b-instruct-q4_k_m.gguf",
             "qwen2.5-0.5b-instruct-q4_k_m.gguf",
@@ -202,9 +220,89 @@ fn format_prompt(model: &LlamaModel, prompt: &str, options: &GenerateOptions) ->
         Ok(template) => template,
         Err(_) => LlamaChatTemplate::new("chatml").map_err(llm_err)?,
     };
-    model
+    let mut text = model
         .apply_chat_template(&template, &messages, true)
-        .map_err(llm_err)
+        .map_err(llm_err)?;
+    // llama.cpp does not run the template itself, which ends this way to have models
+    // such as Qwen3.5 answer without thinking first.
+    let thinks = |t: &str| t.contains("enable_thinking") && t.contains("<|im_start|>");
+    if template.to_str().is_ok_and(thinks) {
+        text.push_str("<think>\n\n</think>\n\n");
+    }
+    Ok(text)
+}
+
+/// Picks tokens, only from those that the grammar allows if there is one.
+struct Picker {
+    sampler: LlamaSampler,
+    grammar: Option<LlamaSampler>,
+}
+
+impl Picker {
+    fn new(model: &LlamaModel, options: &GenerateOptions) -> Result<Self> {
+        let grammar = match (&options.json_schema, options.choices.as_slice()) {
+            (None, []) => None,
+            (Some(schema), []) => Some(grammar::from_schema(schema)?),
+            (None, choices) => Some(grammar::from_choices(choices)?),
+            (Some(_), _) => {
+                return Err(Error::InvalidArgument(
+                    "`json_schema` and `choices` exclude each other".into(),
+                ))
+            }
+        };
+        // llama.cpp refuses some, such as those with too many repetitions.
+        let refused = |e| Error::InvalidSchema(format!("no grammar: {e}"));
+        let grammar = grammar
+            .map(|grammar| LlamaSampler::grammar(model, &grammar, "root").map_err(refused))
+            .transpose()?;
+        Ok(Self {
+            sampler: sampler(options),
+            grammar,
+        })
+    }
+
+    fn pick(&mut self, logits: &[f32]) -> Result<LlamaToken> {
+        let mut all = LlamaTokenDataArray::from_iter(
+            (0..).zip(logits).map(|(id, &logit)| candidate(LlamaToken::new(id), logit)),
+            false,
+        );
+        let Some(grammar) = &mut self.grammar else {
+            return Self::choose(&mut self.sampler, all);
+        };
+        // Checking the whole vocabulary is slow, and most of the time the token that
+        // the model wants is allowed.
+        let wanted = Self::choose(&mut self.sampler, all.clone())?;
+        let mut only = LlamaTokenDataArray::new(vec![candidate(wanted, 0.0)], false);
+        grammar.apply(&mut only);
+        if only.data[0].logit().is_finite() {
+            return Ok(wanted);
+        }
+        grammar.apply(&mut all);
+        all.data.retain(|token| token.logit().is_finite());
+        if all.data.is_empty() {
+            return Err(Error::Llm("the grammar allows no token".into()));
+        }
+        Self::choose(&mut self.sampler, all)
+    }
+
+    fn choose(sampler: &mut LlamaSampler, mut from: LlamaTokenDataArray) -> Result<LlamaToken> {
+        sampler.apply(&mut from);
+        from.selected_token()
+            .ok_or_else(|| Error::Llm("no token was sampled".into()))
+    }
+
+    /// Go on to the next token. If the grammar did not allow this one, llama.cpp ends
+    /// the program, so it has to come from [`Picker::pick`].
+    fn accept(&mut self, token: LlamaToken) {
+        self.sampler.accept(token);
+        if let Some(grammar) = &mut self.grammar {
+            grammar.accept(token);
+        }
+    }
+}
+
+fn candidate(token: LlamaToken, logit: f32) -> LlamaTokenData {
+    LlamaTokenData::new(token, logit, 0.0)
 }
 
 fn sampler(options: &GenerateOptions) -> LlamaSampler {
@@ -251,6 +349,7 @@ fn generate(model: &LlamaModel, config: &LlmConfig, request: Request) -> Result<
         )));
     }
     let max_tokens = options.max_tokens.min(n_ctx - tokens.len() as u32);
+    let mut picker = Picker::new(model, &options)?;
 
     let threads = config.threads();
     let params = LlamaContextParams::default()
@@ -274,15 +373,16 @@ fn generate(model: &LlamaModel, config: &LlmConfig, request: Request) -> Result<
         ctx.decode(&mut batch).map_err(llm_err)?;
     }
 
-    let mut sampler = sampler(&options);
     let mut utf8 = Utf8Buffer::default();
     let mut pos = tokens.len() as i32;
+    let mut finished = false;
     for _ in 0..max_tokens {
-        // sample() also accepts the token into the sampler chain.
-        let token = sampler.sample(&ctx, batch.n_tokens() - 1);
+        let token = picker.pick(ctx.get_logits_ith(batch.n_tokens() - 1))?;
         if vocab.is_eog(token) {
+            finished = true;
             break;
         }
+        picker.accept(token);
         let piece = utf8.push(&vocab.token_to_piece(token, false, None));
         if !piece.is_empty() && out.blocking_send(Ok(piece)).is_err() {
             return Ok(()); // the caller stopped listening
@@ -295,6 +395,11 @@ fn generate(model: &LlamaModel, config: &LlmConfig, request: Request) -> Result<
     let rest = utf8.finish();
     if !rest.is_empty() {
         let _ = out.blocking_send(Ok(rest));
+    }
+    if picker.grammar.is_some() && !finished {
+        return Err(Error::Llm(format!(
+            "the answer did not fit in {max_tokens} tokens"
+        )));
     }
     Ok(())
 }

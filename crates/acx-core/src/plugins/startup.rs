@@ -7,8 +7,10 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-use super::{AllowedActions, AllowedHosts, Plugin, PluginManager, PluginSettings};
-use crate::config::read_json_if_exists;
+use super::{
+    AllowedActions, AllowedHosts, AssistantSettings, Plugin, PluginManager, PluginSettings,
+};
+use crate::config::{read_json_if_exists, replace_file};
 use crate::{Error, Result};
 
 /// The name of the file in the plugins folder that lists the plugins to load.
@@ -21,12 +23,20 @@ pub const PLUGINS_FILE: &str = "plugins.json";
 pub(super) struct PluginsFile {
     #[serde(default)]
     pub plugins: Vec<Value>,
+    /// [`AssistantSettings`], or `None` for the defaults.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub assistant: Option<Value>,
 }
 
 impl PluginsFile {
     /// Empty if there is no such file.
     pub fn read(plugins_dir: &Path) -> Result<Self> {
         Ok(read_json_if_exists(&plugins_dir.join(PLUGINS_FILE))?.unwrap_or_default())
+    }
+
+    pub fn write(&self, plugins_dir: &Path) -> Result<()> {
+        let file = plugins_dir.join(PLUGINS_FILE);
+        Ok(replace_file(&file, &serde_json::to_vec_pretty(self)?)?)
     }
 }
 
@@ -51,6 +61,8 @@ struct Entry {
     timeout_seconds: Option<NonZeroU64>,
     #[serde(default)]
     max_memory_mb: Option<NonZeroU64>,
+    #[serde(default)]
+    trust_read_only: bool,
 }
 
 enum Source {
@@ -74,14 +86,34 @@ fn parse(entry: &Value) -> Result<(Source, PluginSettings)> {
             "`max_memory_mb` is only for plugins with a `path`".into(),
         ));
     }
+    if entry.trust_read_only && matches!(source, Source::Internal(_)) {
+        return Err(Error::InvalidArgument(
+            "`trust_read_only` is only for plugins with a `path`; others are trusted".into(),
+        ));
+    }
     let settings = PluginSettings {
         allowed_actions: entry.allowed_actions,
         allowed_hosts: entry.allowed_hosts,
         config: entry.config,
         timeout_seconds: entry.timeout_seconds,
         max_memory_mb: entry.max_memory_mb,
+        trust_read_only: entry.trust_read_only,
     };
     Ok((source, settings))
+}
+
+/// What `plugins.json` lets the assistant use: the defaults if it does not say. If it
+/// cannot be read, that is logged and nothing is allowed.
+pub fn assistant_settings(plugins_dir: &Path) -> AssistantSettings {
+    let read = || match PluginsFile::read(plugins_dir)?.assistant {
+        Some(settings) => serde_json::from_value(settings)
+            .map_err(|e| Error::InvalidArgument(format!("`assistant` in {PLUGINS_FILE}: {e}"))),
+        None => Ok(AssistantSettings::default()),
+    };
+    read().unwrap_or_else(|e| {
+        tracing::error!("the assistant may not run anything: {e}");
+        AssistantSettings::nothing()
+    })
 }
 
 /// Load the `builtin` plugins, and then those that `plugins.json` lists, in its

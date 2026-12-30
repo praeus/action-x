@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use acx_core::plugins::load_builtin;
 use acx_core::{
-    ActionManager, ActionSpec, AllowedActions, DocManager, Error, ExecContext, LocalActionManager,
+    ActionManager, ActionSpec, AllowedActions, AssistantSettings, DocManager, Error, ExecContext, LocalActionManager,
     LocalDocManager, LocalPluginManager, Plugin, PluginAction, PluginConfig, PluginManager,
     PluginSettings, Result, Scope,
 };
@@ -436,7 +436,7 @@ async fn documents_are_those_of_the_plugin_or_global() {
         )
         .await
         .unwrap_err();
-    assert_eq!(error.kind(), "validation");
+    assert_eq!(error.kind(), "not_allowed");
 }
 
 /// Every `docs` action, run by a plugin in both scopes, next to a same-named
@@ -611,4 +611,115 @@ async fn a_plugins_created_dates_are_kept_and_sort_its_actions() {
     // Built-in actions all have one.
     let items = page["items"].as_array().unwrap();
     assert!(items.iter().all(|action| action["created_at"].is_i64()));
+}
+
+/// The built-in plugins and `gmail`, which has the actions of [`Sample`].
+async fn with_assistant(allowed: &[&str]) -> (LocalPluginManager, Arc<dyn DocManager>) {
+    let docs: Arc<dyn DocManager> = Arc::new(LocalDocManager::open_in_memory().await.unwrap());
+    let actions: Arc<dyn ActionManager> =
+        Arc::new(LocalActionManager::open(Vec::new()).await.unwrap());
+    let plugins = LocalPluginManager::new(actions.clone());
+    load_builtin(&plugins, docs.clone(), actions).await.unwrap();
+    let settings = PluginSettings::new(AllowedActions::parse(["docs/*"]).unwrap());
+    plugins.load(Sample::new("gmail"), settings).await.unwrap();
+    let settings = AssistantSettings {
+        allowed_actions: AllowedActions::parse(allowed).unwrap(),
+        ..AssistantSettings::default()
+    };
+    plugins.set_assistant(settings).await.unwrap();
+    (plugins, docs)
+}
+
+#[tokio::test]
+async fn the_assistant_runs_what_it_is_allowed_and_the_user_confirms() {
+    let (plugins, _) = with_assistant(&["docs/*", "gmail/double"]).await;
+    let run = |plugin, action, input, confirmed| {
+        plugins.exec_as_assistant(plugin, action, input, confirmed)
+    };
+    // Read-only.
+    run("docs", "list", json!({}), false).await.unwrap();
+    let error = run("gmail", "double", json!({"n": 2}), false).await.unwrap_err();
+    assert!(matches!(error, Error::NotConfirmed(_)), "{error}");
+    assert_eq!(run("gmail", "double", json!({"n": 2}), true).await.unwrap(), 4);
+
+    for (plugin, action) in [("gmail", "nothing"), ("actions", "list"), ("nobody", "x")] {
+        let error = run(plugin, action, json!({}), true).await.unwrap_err();
+        assert!(matches!(error, Error::NotAllowed(_)), "{error}");
+    }
+    let error = run("docs", "nothing", json!({}), false).await.unwrap_err();
+    assert!(matches!(error, Error::NotFound(_)), "{error}");
+    let error = run("gmail", "double", json!({"n": "x"}), true).await.unwrap_err();
+    assert!(matches!(error, Error::Validation(_)), "{error}");
+}
+
+#[tokio::test]
+async fn the_assistant_uses_global_documents_and_can_name_a_namespace() {
+    let (plugins, docs) = with_assistant(&["docs/*"]).await;
+    let run = |action, input| plugins.exec_as_assistant("docs", action, input, true);
+    let own = Scope::Namespace;
+    for namespace in ["gmail", "notes"] {
+        let contents = json!({"title": "draft"});
+        docs.create(namespace, own, "d", None, contents).await.unwrap();
+    }
+    let new = json!({"name": "list", "contents": {"title": "draft"}});
+    assert_eq!(run("create", new).await.unwrap()["namespace"], "global");
+    let new = json!({"namespace": "notes", "contents": {}});
+    assert_eq!(run("create", new).await.unwrap()["namespace"], "notes");
+
+    for (input, found) in [
+        (json!({"name": "list"}), true),
+        (json!({"name": "list", "namespace": "global"}), true),
+        (json!({"name": "d"}), false),
+        (json!({"name": "d", "namespace": "gmail"}), true),
+    ] {
+        assert_eq!(run("exists", input.clone()).await.unwrap(), found, "{input}");
+    }
+    for (input, total) in [
+        (json!({}), 4),
+        (json!({"query": {"scope": "namespace"}}), 4),
+        (json!({"query": {"scope": "global"}}), 1),
+        (json!({"namespace": "global"}), 1),
+        (json!({"namespace": "notes"}), 2),
+    ] {
+        assert_eq!(run("list", input.clone()).await.unwrap()["total"], total, "{input}");
+    }
+    let found = run("search", json!({"text": "draft"})).await.unwrap();
+    assert_eq!(found["total"], 3);
+
+    let both = json!({"name": "d", "scope": "global", "namespace": "gmail"});
+    assert!(matches!(run("get", both).await, Err(Error::InvalidArgument(_))));
+    let bad = json!({"name": "d", "namespace": "a/b"});
+    assert!(matches!(run("get", bad).await, Err(Error::InvalidName(_))));
+}
+
+#[tokio::test]
+async fn a_plugin_cannot_name_a_namespace_or_list_every_one() {
+    let (plugins, docs) = with_assistant(&["gmail/run"]).await;
+    docs.create("notes", Scope::Namespace, "d", None, json!({})).await.unwrap();
+    let run = |action: &str, input| json!({"plugin": "docs", "action": action, "input": input});
+    for input in [
+        run("get", json!({"name": "d", "namespace": "notes"})),
+        run("set", json!({"name": "d", "namespace": "notes", "contents": 1})),
+        run("list", json!({"namespace": "notes"})),
+        run("list", json!({"query": {"scope": "all"}})),
+        run("search", json!({"text": "d", "query": {"scope": "all"}})),
+    ] {
+        // Whoever runs the plugin.
+        for result in [
+            plugins.exec("gmail", "run", input.clone()).await,
+            plugins.exec_as_assistant("gmail", "run", input.clone(), true).await,
+        ] {
+            assert!(matches!(result, Err(Error::NotAllowed(_))), "{input}: {result:?}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn no_plugin_can_be_called_assistant() {
+    let actions = Arc::new(LocalActionManager::open(Vec::new()).await.unwrap());
+    let plugins = LocalPluginManager::new(actions);
+    for name in ["assistant", "Assistant"] {
+        let result = plugins.load(Sample::new(name), PluginSettings::default()).await;
+        assert!(matches!(result, Err(Error::InvalidName(_))), "{result:?}");
+    }
 }

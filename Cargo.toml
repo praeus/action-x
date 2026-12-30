@@ -1,8 +1,8 @@
 [workspace]
 resolver = "2"
 members = ["crates/*", "src-tauri"]
-# Built for WASM, each on its own.
-exclude = ["plugins", "crates/acx-core/tests/probe-plugin"]
+# Built on their own: the first two for WASM, and tools with other features.
+exclude = ["plugins", "crates/acx-core/tests/probe-plugin", "tools"]
 
 [workspace.package]
 version = "0.1.0"

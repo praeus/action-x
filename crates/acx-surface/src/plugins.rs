@@ -80,6 +80,12 @@ impl PluginAction {
         self
     }
 
+    /// Say that the action only looks things up: see [`ActionSpec::read_only`].
+    pub fn read_only(mut self) -> Self {
+        self.spec.read_only = true;
+        self
+    }
+
     /// Add sample wordings that ask for the action.
     pub fn phrases(mut self, phrases: &[&str]) -> Self {
         let phrases = phrases.iter().map(|&phrase| phrase.to_owned());
@@ -174,6 +180,13 @@ impl From<AllowedAction> for String {
 pub struct AllowedActions(Vec<AllowedAction>);
 
 impl AllowedActions {
+    /// Add an entry, unless what it stands for is already allowed.
+    pub fn allow(&mut self, entry: AllowedAction) {
+        if !self.covers(&entry) {
+            self.0.push(entry);
+        }
+    }
+
     /// Read entries such as `docs/get` and `docs/*`. Fails if any is malformed.
     pub fn parse<S: AsRef<str>>(entries: impl IntoIterator<Item = S>) -> Result<Self> {
         entries
@@ -338,6 +351,10 @@ pub struct PluginSettings {
     /// a plugin written in Rust.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_memory_mb: Option<NonZeroU64>,
+    /// Believe a plugin loaded from a folder about which of its actions are
+    /// `read_only`. Otherwise the assistant asks the user before running any of them.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub trust_read_only: bool,
 }
 
 /// The time limit of plugins loaded from a folder, unless their settings say
@@ -354,6 +371,42 @@ impl PluginSettings {
         Self {
             allowed_actions,
             ..Self::default()
+        }
+    }
+}
+
+/// The name that the assistant goes by, which no plugin can have.
+pub const ASSISTANT: &str = "assistant";
+
+/// What the assistant may use. It is the language model picking actions for the user,
+/// and it is limited as if it were a plugin. Unlike one it has no namespace, so it has
+/// no variables or secrets of its own, and it can reach documents in any namespace.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct AssistantSettings {
+    /// By default the actions of the standard plugins that make sense without a
+    /// namespace: `docs`, `http`, `browser`, `forms`, and reading from `env`.
+    pub allowed_actions: AllowedActions,
+    /// Also needs the actions of `http` in `allowed_actions`. None by default.
+    pub allowed_hosts: AllowedHosts,
+}
+
+impl Default for AssistantSettings {
+    fn default() -> Self {
+        let actions = ["docs/*", "http/*", "browser/*", "forms/*", "env/get", "env/list"];
+        Self {
+            allowed_actions: AllowedActions::parse(actions).expect("valid entries"),
+            allowed_hosts: AllowedHosts::default(),
+        }
+    }
+}
+
+impl AssistantSettings {
+    /// Settings that allow nothing.
+    pub fn nothing() -> Self {
+        Self {
+            allowed_actions: AllowedActions::default(),
+            allowed_hosts: AllowedHosts::default(),
         }
     }
 }
@@ -394,7 +447,8 @@ pub trait ActionRunner: Send + Sync {
 /// actions.
 #[derive(Clone)]
 pub struct ExecContext {
-    caller: String,
+    /// `None` for the assistant.
+    caller: Option<String>,
     caller_settings: Option<Arc<PluginSettings>>,
     config: Value,
     runner: Arc<dyn ActionRunner>,
@@ -411,18 +465,48 @@ impl ExecContext {
         runner: Arc<dyn ActionRunner>,
     ) -> Self {
         Self {
-            caller: caller.into(),
+            caller: Some(caller.into()),
             caller_settings,
             config,
             runner,
         }
     }
 
+    /// Like [`ExecContext::new`], for an action that the assistant runs.
+    pub fn for_assistant(
+        settings: Arc<PluginSettings>,
+        config: Value,
+        runner: Arc<dyn ActionRunner>,
+    ) -> Self {
+        Self {
+            caller: None,
+            caller_settings: Some(settings),
+            config,
+            runner,
+        }
+    }
+
     /// The namespace of the caller, which is the name of the plugin whose action
-    /// ran this one. Run from the UI, it is this action's own plugin. An action that works on the caller's
-    /// documents, as those of the `docs` plugin do, uses this one.
-    pub fn caller(&self) -> &str {
-        &self.caller
+    /// ran this one. Run from the UI, it is this action's own plugin. An action that
+    /// works on what belongs to the caller, as those of the `docs` plugin do, uses
+    /// this one.
+    ///
+    /// Fails with `NotAllowed` for the assistant, which has none.
+    pub fn namespace(&self) -> Result<&str> {
+        self.caller.as_deref().ok_or_else(|| {
+            Error::NotAllowed("this belongs to a plugin, and the assistant is none".into())
+        })
+    }
+
+    /// Whether the assistant runs this action, rather than a plugin or the UI.
+    pub fn is_assistant(&self) -> bool {
+        self.caller.is_none()
+    }
+
+    /// What to call the caller when telling the user who asks: the name of a plugin,
+    /// or [`ASSISTANT`]. To find what belongs to it, use [`ExecContext::namespace`].
+    pub fn caller_name(&self) -> &str {
+        self.caller.as_deref().unwrap_or(ASSISTANT)
     }
 
     /// The actions the caller may see. `None` means all of them.
@@ -482,6 +566,24 @@ pub trait PluginManager: Send + Sync {
     /// action fails with `Busy` while its plugin is running another. Errors of the action itself are returned
     /// as they are.
     async fn exec(&self, plugin: &str, action: &str, input: Value) -> Result<Value>;
+    /// Run an action that the assistant picked, with its limits instead of the UI's.
+    /// `confirmed` tells whether the user agreed to run it with this input.
+    ///
+    /// Besides the errors of [`PluginManager::exec`], fails with `NotAllowed` if
+    /// [`AssistantSettings`] do not allow the action, and with `NotConfirmed` if it is
+    /// not `read_only` and not `confirmed`.
+    async fn exec_as_assistant(
+        &self,
+        plugin: &str,
+        action: &str,
+        input: Value,
+        confirmed: bool,
+    ) -> Result<Value>;
+    /// What the assistant may use.
+    async fn assistant(&self) -> Result<AssistantSettings>;
+    /// Change what the assistant may use, and save it in `plugins.json` if there is
+    /// a plugins folder. For the UI, on the user's behalf.
+    async fn set_assistant(&self, settings: AssistantSettings) -> Result<()>;
 }
 
 /// Read an action's input into the type its parameters are described by.
@@ -537,6 +639,27 @@ mod tests {
         assert!(
             serde_json::from_value::<PluginSettings>(json!({"allowed_actions": ["docs"]})).is_err()
         );
+    }
+
+    #[test]
+    fn allowing_what_is_allowed_adds_nothing() {
+        let mut allowed = AllowedActions::parse(["docs/*"]).unwrap();
+        for entry in ["docs/get", "docs/*", "gmail/*"] {
+            allowed.allow(entry.parse().unwrap());
+        }
+        assert_eq!(json!(allowed), json!(["docs/*", "gmail/*"]));
+    }
+
+    #[test]
+    fn what_the_assistant_file_leaves_out_has_the_default() {
+        let read = |json| serde_json::from_value::<AssistantSettings>(json);
+        assert_eq!(read(json!({})).unwrap(), AssistantSettings::default());
+        let settings = read(json!({"allowed_hosts": ["example.com"]})).unwrap();
+        assert!(settings.allowed_actions.allows("docs", "get"));
+        assert!(!settings.allowed_actions.allows("env", "set"));
+        let nothing = read(json!({"allowed_actions": []})).unwrap();
+        assert_eq!(nothing, AssistantSettings::nothing());
+        assert!(read(json!({"allowed_action": []})).is_err());
     }
 
     #[test]

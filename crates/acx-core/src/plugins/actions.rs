@@ -99,17 +99,20 @@ impl Plugin for ActionPlugin {
                     "get",
                     "Get the description and parameters of an action, or null if there is none",
                     &["describe an action", "how do I use this action"],
-                ),
+                )
+                .read_only(),
                 action_returning::<List, Page<Action>>(
                     "list",
                     "List the available actions",
                     &["what can you do", "list actions"],
-                ),
+                )
+                .read_only(),
                 action_returning::<Search, Page<ActionHit>>(
                     "search",
                     "Find actions by the words in their name, description and phrases",
                     &["find an action"],
-                ),
+                )
+                .read_only(),
             ],
         }
     }

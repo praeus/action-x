@@ -50,6 +50,7 @@ impl Plugin for LlmPlugin {
                     "prompt",
                     "Generate text with the language model, waiting for it to load if needed",
                 )
+                .read_only()
                 .returning::<String>()
                 .phrases(&["ask the language model"])
                 .created_at(CREATED_AT),
@@ -57,6 +58,7 @@ impl Plugin for LlmPlugin {
                     "status",
                     "Tell whether the language model is ready",
                 )
+                .read_only()
                 .returning::<ModelStatus>()
                 .created_at(CREATED_AT),
             ],

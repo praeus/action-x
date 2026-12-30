@@ -16,7 +16,7 @@ pub use actions::ActionPlugin;
 pub use acx_surface::plugins::*;
 pub use docs::DocPlugin;
 pub use local::{LocalPluginManager, PluginFolders};
-pub use startup::{load_listed, PLUGINS_FILE};
+pub use startup::{assistant_settings, load_listed, PLUGINS_FILE};
 
 use crate::{ActionManager, DocManager, Result};
 

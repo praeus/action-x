@@ -14,6 +14,19 @@ How action-x limits plugins, and the gaps that are known.
 - **WASM.** A plugin loaded from a folder has no files, network or environment of its own.
   It cannot take the name of a plugin compiled into the app.
 
+## What limits the assistant
+
+The assistant is the LLM picking actions for the user. A model can misunderstand, and text
+that others wrote can mislead it, so it is not trusted with more than this:
+
+- **Actions and hosts.** It has its own `allowed_actions` and `allowed_hosts`, under
+  `assistant` in `plugins.json`. A new plugin is not among them by itself.
+- **Confirmation.** It proposes, and never runs, an action. One that is not `read_only`
+  runs only with the user's confirmation, which PluginManager checks. What a WASM plugin
+  says about `read_only` counts only with `trust_read_only`.
+- **No secrets.** It has no namespace, so the actions of `secrets` refuse it, and it reads
+  only global variables. It can reach the documents of every plugin.
+
 The UI has none of these limits, except that it cannot read stored secrets directly.
 
 ## Known gaps
@@ -27,6 +40,17 @@ The UI has none of these limits, except that it cannot read stored secrets direc
 - **Other programs of the same user may read them.** This depends on the OS. Windows
   Credential Manager and most Linux keyrings, once unlocked, do not tell programs of one
   user apart.
+
+### The assistant
+
+- **A plugin's description can mislead it.** Descriptions and sample phrases are shown to
+  the model, so a plugin that the assistant may use can present itself as the right choice
+  for other requests. The confirmation shows which plugin and action would run.
+- **A read-only action can still send.** `http/get` counts as one, and what the request says
+  can end up in the address. It goes only to the assistant's `allowed_hosts`, which are
+  none by default.
+- **Confirming is up to the UI.** PluginManager is told that the user agreed, and cannot
+  see it.
 
 ### Other
 

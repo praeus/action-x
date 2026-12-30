@@ -9,9 +9,9 @@ use std::process::Command;
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
-use acx_core::plugins::{builtin, load_listed, PluginFolders};
+use acx_core::plugins::{assistant_settings, builtin, load_listed, PluginFolders};
 use acx_core::{
-    ActionManager, DocManager, Error, ExecContext, LocalActionManager, LocalDocManager,
+    ActionManager, AssistantSettings, DocManager, Error, ExecContext, LocalActionManager, LocalDocManager,
     LocalManager, LocalPluginManager, Manager, ManagerConfig, Plugin, PluginConfig, PluginManager,
     PluginSettings, Result, Scope,
 };
@@ -694,4 +694,42 @@ async fn a_zip_cannot_write_outside_its_folder() {
     assert!(result.unwrap_err().to_string().contains("leads out"));
     assert!(!app.path("escaped").exists());
     assert!(app.installed().is_empty());
+}
+
+#[tokio::test]
+async fn read_only_is_believed_only_of_trusted_plugins() {
+    let app = App::new().await;
+    for (name, trusted) in [("careful", false), ("trusted", true)] {
+        let folder = app.dir.path().join("plugins").join(name);
+        write_probe(&folder, name, &["echo"]);
+        let actions = fs::read_to_string(folder.join("actions.json")).unwrap();
+        let mut actions: Value = serde_json::from_str(&actions).unwrap();
+        actions[0]["read_only"] = json!(true);
+        write_json(&folder.join("actions.json"), actions);
+        let settings = settings(json!({"trust_read_only": trusted}));
+        app.plugins.load_folder(Path::new(name), settings).await.unwrap();
+        let action = app.actions.get(name, "echo").await.unwrap().unwrap();
+        assert_eq!(action.spec.read_only, trusted, "{name}");
+    }
+}
+
+#[tokio::test]
+async fn what_the_assistant_may_use_is_saved_and_kept_by_an_install() {
+    let app = App::new().await;
+    let plugins_dir = app.dir.path().join("plugins");
+    let mut assistant = app.plugins.assistant().await.unwrap();
+    assert_eq!(assistant, AssistantSettings::default());
+    assistant.allowed_actions.allow("hello/*".parse().unwrap());
+    app.plugins.set_assistant(assistant.clone()).await.unwrap();
+    let source = app.dir.path().join("source");
+    write_hello(&source);
+    app.plugins.install(&source, PluginSettings::default()).await.unwrap();
+    assert_eq!(assistant_settings(&plugins_dir), assistant);
+
+    // Nothing is allowed if the file is wrong.
+    write_json(
+        &plugins_dir.join("plugins.json"),
+        json!({"plugins": [], "assistant": {"allowed_actions": ["docs"]}}),
+    );
+    assert_eq!(assistant_settings(&plugins_dir), AssistantSettings::nothing());
 }

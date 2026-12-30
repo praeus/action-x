@@ -15,11 +15,18 @@ use acx_core::{Error, GenerateOptions, LLMManager, ModelFile, ModelStatus};
 use futures::StreamExt;
 use tokio::sync::OnceCell;
 
+/// The smaller of the default models, on every platform.
+fn small_model() -> LlmConfig {
+    let mut config = LlmConfig::new(common::model_dir());
+    config.model = LlmConfig::small_model();
+    config
+}
+
 /// One model instance shared by every test in this file.
 async fn llm() -> Arc<LocalLLMManager> {
     static LLM: OnceCell<Arc<LocalLLMManager>> = OnceCell::const_new();
     LLM.get_or_init(|| async {
-        Arc::new(LocalLLMManager::start(LlmConfig::new(common::model_dir())))
+        Arc::new(LocalLLMManager::start(small_model()))
     })
     .await
     .clone()
@@ -224,5 +231,53 @@ fn oversized_prompt_is_rejected() {
             llm.prompt(&huge, GenerateOptions::default()).await,
             Err(Error::InvalidArgument(_))
         ));
+    })
+}
+
+#[test]
+#[ignore = "downloads a ~490 MB model"]
+fn answers_follow_a_json_schema() {
+    common::block_on(async {
+        let _turn = exclusive().await;
+        let llm = ready_llm().await;
+        let schema = serde_json::json!({
+            "type": "object", "additionalProperties": false,
+            "properties": {
+                "city": { "type": "string", "maxLength": 20 },
+                "continent": { "enum": ["Africa", "Europe"] },
+                "anything": true
+            },
+            "required": ["city", "continent"]
+        });
+        for temperature in [0.0, 1.5] {
+            let mut options = GenerateOptions::default()
+                .json_schema(schema.clone())
+                .max_tokens(200);
+            options.temperature = temperature;
+            options.seed = Some(1);
+            let answer = llm.prompt("Where is Paris?", options).await.unwrap();
+            let answer: serde_json::Value = serde_json::from_str(&answer).unwrap();
+            assert!(answer["city"].is_string(), "{answer}");
+            assert!(answer["continent"].is_string(), "{answer}");
+        }
+
+        let choices = ["Paris", "Rome", "none"].map(str::to_owned);
+        let options = GenerateOptions::deterministic().choices(choices);
+        let question = "Which of these is in France: Paris or Rome?";
+        assert_eq!(llm.prompt(question, options).await.unwrap(), "Paris");
+
+        let options = GenerateOptions::deterministic().json_schema(schema).max_tokens(3);
+        let error = llm.prompt("Where is Paris?", options).await.unwrap_err();
+        assert!(error.to_string().contains("3 tokens"), "{error}");
+        let bad = GenerateOptions::deterministic().json_schema(serde_json::json!({"$ref": "#/x"}));
+        let error = llm.prompt("Hi", bad).await.unwrap_err();
+        assert!(matches!(error, Error::InvalidSchema(_)), "{error}");
+        // This has a grammar, but llama.cpp refuses it.
+        let endless = serde_json::json!({
+            "$ref": "#/$defs/a", "$defs": { "a": { "$ref": "#/$defs/a" } }
+        });
+        let bad = GenerateOptions::deterministic().json_schema(endless);
+        let error = llm.prompt("Hi", bad).await.unwrap_err();
+        assert!(matches!(error, Error::InvalidSchema(_)), "{error}");
     })
 }

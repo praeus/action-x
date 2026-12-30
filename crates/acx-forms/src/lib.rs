@@ -37,8 +37,8 @@ pub trait FormHost: Send + Sync {
     /// or `None` if the user closes it. If the future is dropped, as when the
     /// caller times out, the form should close.
     ///
-    /// `plugin` is the one asking. The user should see it, so that one plugin
-    /// cannot pose as another.
+    /// `plugin` is the one asking, or [`ASSISTANT`](acx_surface::ASSISTANT). The user
+    /// should see it, so that one plugin cannot pose as another.
     async fn show(&self, plugin: &str, form: Form) -> Result<Option<Map<String, Value>>>;
 }
 
@@ -82,7 +82,7 @@ impl Plugin for FormsPlugin {
         match action {
             "show" => {
                 let form = parse_input(input)?;
-                let values = self.host.show(ctx.caller(), form).await?;
+                let values = self.host.show(ctx.caller_name(), form).await?;
                 Ok(serde_json::to_value(values)?)
             }
             _ => Err(Error::NotFound(format!("action `{}/{action}`", Self::NAME))),

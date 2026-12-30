@@ -1,6 +1,7 @@
 //! The plugin `env`: virtual environment variables, separate for each plugin, such
 //! as an account name or a base URL. They last until the app closes, or for good if
-//! set to persist.
+//! set to persist. The global ones can be read by every plugin and the assistant, but
+//! only the UI can set them.
 //!
 //! They are kept as plain text: for passwords and tokens use `acx-secrets`. They are
 //! not the environment variables of the process, which plugins cannot read.
@@ -10,7 +11,9 @@ mod store;
 use std::sync::Arc;
 
 use acx_surface::plugins::parse_input;
-use acx_surface::{Error, ExecContext, Plugin, PluginAction, PluginConfig, Result};
+use acx_surface::{
+    Error, ExecContext, Plugin, PluginAction, PluginConfig, Result, Scope, GLOBAL_NAMESPACE,
+};
 use async_trait::async_trait;
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -24,7 +27,8 @@ pub const ENV_FILE: &str = "env.json";
 /// When these actions were created: 2026-12-25 UTC, in Unix milliseconds.
 const CREATED_AT: i64 = 1_798_156_800_000;
 
-/// Its actions work on the variables of whoever runs them, and on no others.
+/// Its actions work on the variables of whoever runs them, and read global ones. The
+/// assistant has none of its own, so for it they read only those.
 pub struct EnvPlugin {
     store: Arc<EnvStore>,
 }
@@ -39,7 +43,16 @@ impl EnvPlugin {
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct Target {
+struct Get {
+    /// Letters, digits, hyphens and underscores.
+    name: String,
+    #[serde(default)]
+    scope: Scope,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct Delete {
     /// Letters, digits, hyphens and underscores.
     name: String,
 }
@@ -57,28 +70,44 @@ struct Set {
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct List {}
+struct List {
+    #[serde(default)]
+    scope: Scope,
+}
+
+/// Whose variables to read.
+fn owner(ctx: &ExecContext, scope: Scope) -> Result<&str> {
+    match scope {
+        Scope::Namespace if !ctx.is_assistant() => ctx.namespace(),
+        _ => Ok(GLOBAL_NAMESPACE),
+    }
+}
 
 #[async_trait]
 impl Plugin for EnvPlugin {
     fn get_config(&self) -> PluginConfig {
         let actions = vec![
-            PluginAction::taking::<Target>(
+            PluginAction::taking::<Get>(
                 "get",
-                "Get one of the plugin's variables, or null if it is not set",
+                "Get one of the plugin's variables or a global one, or null if it is not set",
             )
-            .returning::<Option<String>>(),
+            .returning::<Option<String>>()
+            .read_only(),
             PluginAction::taking::<Set>(
                 "set",
                 "Set one of the plugin's variables, until the app closes or for good",
             ),
-            PluginAction::taking::<Target>(
+            PluginAction::taking::<Delete>(
                 "delete",
                 "Remove one of the plugin's variables. Returns whether it was set",
             )
             .returning::<bool>(),
-            PluginAction::taking::<List>("list", "Get all of the plugin's variables")
-                .returning::<Variables>(),
+            PluginAction::taking::<List>(
+                "list",
+                "Get all of the plugin's variables, or the global ones",
+            )
+            .returning::<Variables>()
+            .read_only(),
         ];
         PluginConfig {
             name: Self::NAME.into(),
@@ -90,11 +119,10 @@ impl Plugin for EnvPlugin {
     }
 
     async fn exec(&self, ctx: &ExecContext, action: &str, input: Value) -> Result<Value> {
-        let plugin = ctx.caller();
         match action {
             "get" => {
-                let Target { name } = parse_input(input)?;
-                Ok(json!(self.store.get(plugin, &name).await?))
+                let Get { name, scope } = parse_input(input)?;
+                Ok(json!(self.store.get(owner(ctx, scope)?, &name).await?))
             }
             "set" => {
                 let Set {
@@ -102,16 +130,16 @@ impl Plugin for EnvPlugin {
                     value,
                     persist,
                 } = parse_input(input)?;
-                self.store.set(plugin, &name, &value, persist).await?;
+                self.store.set(ctx.namespace()?, &name, &value, persist).await?;
                 Ok(Value::Null)
             }
             "delete" => {
-                let Target { name } = parse_input(input)?;
-                Ok(json!(self.store.delete(plugin, &name).await?))
+                let Delete { name } = parse_input(input)?;
+                Ok(json!(self.store.delete(ctx.namespace()?, &name).await?))
             }
             "list" => {
-                let List {} = parse_input(input)?;
-                Ok(json!(self.store.list(plugin).await?))
+                let List { scope } = parse_input(input)?;
+                Ok(json!(self.store.list(owner(ctx, scope)?).await?))
             }
             _ => Err(Error::NotFound(format!("action `{}/{action}`", Self::NAME))),
         }

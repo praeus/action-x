@@ -58,9 +58,15 @@ pub enum Error {
     #[error("audio error: {0}")]
     Audio(String),
 
-    /// A plugin ran an action that its `allowed_actions` do not include.
+    /// A plugin or the assistant ran an action that its `allowed_actions` do not
+    /// include, or asked for something that is not its own.
     #[error("not allowed: {0}")]
     NotAllowed(String),
+
+    /// The assistant picked an action that is not read-only, and the user has not
+    /// confirmed it.
+    #[error("not confirmed: {0}")]
+    NotConfirmed(String),
 
     /// A plugin misbehaved, for example by returning something that its output
     /// schema does not describe.
@@ -120,6 +126,7 @@ impl Error {
             Error::Transcription(_) => "transcription",
             Error::Audio(_) => "audio",
             Error::NotAllowed(_) => "not_allowed",
+            Error::NotConfirmed(_) => "not_confirmed",
             Error::Plugin(_) => "plugin",
             Error::Busy(_) => "busy",
             Error::Http(_) => "http",

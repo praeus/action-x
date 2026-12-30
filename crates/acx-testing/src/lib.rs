@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use acx_core::{
-    ActionSpec, AllowedActions, AllowedHosts, ExecContext, LocalActionManager, LocalPluginManager,
+    ActionSpec, AllowedActions, AllowedHosts, AssistantSettings, ExecContext, LocalActionManager, LocalPluginManager,
     Plugin, PluginAction, PluginConfig, PluginManager, PluginSettings, Result,
 };
 use async_trait::async_trait;
@@ -51,6 +51,19 @@ impl Harness {
     /// Run an action of the plugin under test as the UI.
     pub async fn ui(&self, action: &str, input: Value) -> Result<Value> {
         self.plugins.exec(&self.name, action, input).await
+    }
+
+    /// Run an action of the plugin under test as the assistant, which may run them all.
+    /// The user has confirmed it.
+    pub async fn assistant(&self, action: &str, input: Value) -> Result<Value> {
+        let settings = AssistantSettings {
+            allowed_actions: AllowedActions::parse([format!("{}/*", self.name)])?,
+            allowed_hosts: AllowedHosts::default(),
+        };
+        self.plugins.set_assistant(settings).await?;
+        self.plugins
+            .exec_as_assistant(&self.name, action, input, true)
+            .await
     }
 
     /// Run an action of the plugin under test as one of the [`CALLERS`].

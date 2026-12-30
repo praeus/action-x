@@ -50,6 +50,7 @@ impl Plugin for TranscriptionPlugin {
                     "transcribe_wav",
                     "Write down the speech in a WAV file, waiting for the model to load if needed",
                 )
+                .read_only()
                 .returning::<Transcript>()
                 .phrases(&["transcribe a recording"])
                 .created_at(CREATED_AT),
@@ -57,6 +58,7 @@ impl Plugin for TranscriptionPlugin {
                     "status",
                     "Tell whether the transcription model is ready",
                 )
+                .read_only()
                 .returning::<ModelStatus>()
                 .created_at(CREATED_AT),
             ],

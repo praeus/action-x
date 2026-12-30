@@ -114,3 +114,33 @@ async fn the_file_can_be_edited_and_a_broken_one_is_not_overwritten() {
     assert!(error.to_string().contains(ENV_FILE), "{error}");
     assert_eq!(std::fs::read_to_string(&file).unwrap(), broken);
 }
+
+#[tokio::test]
+async fn global_variables_can_be_read_by_all_and_set_only_by_the_app() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Arc::new(EnvStore::new(dir.path().join(ENV_FILE)));
+    let env = Harness::new(EnvPlugin::new(store.clone())).await;
+    store.set("global", "CITY", "Denver", true).await.unwrap();
+    store.set("gmail", "CITY", "Boston", false).await.unwrap();
+
+    let city = json!({"name": "CITY"});
+    let global_city = json!({"name": "CITY", "scope": "global"});
+    let all = json!({"CITY": "Denver"});
+    for caller in ["gmail", "calendar"] {
+        let run = |action, input| env.run(caller, action, input);
+        assert_eq!(run("get", global_city.clone()).await.unwrap(), "Denver");
+        assert_eq!(run("list", json!({"scope": "global"})).await.unwrap(), all);
+        let error = run("delete", global_city.clone()).await.unwrap_err();
+        assert_eq!(error.kind(), "validation");
+    }
+    assert_eq!(env.run("gmail", "get", city.clone()).await.unwrap(), "Boston");
+
+    // The assistant has no variables of its own.
+    assert_eq!(env.assistant("get", city.clone()).await.unwrap(), "Denver");
+    assert_eq!(env.assistant("list", json!({})).await.unwrap(), all);
+    let set = json!({"name": "CITY", "value": "x"});
+    for (action, input) in [("set", set), ("delete", city)] {
+        let error = env.assistant(action, input).await.unwrap_err();
+        assert_eq!(error.kind(), "not_allowed", "{action}");
+    }
+}

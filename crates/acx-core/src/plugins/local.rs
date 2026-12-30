@@ -15,7 +15,8 @@ use super::wasm::{PluginFolder, Runtime, Staging, WasmPlugin};
 #[cfg(feature = "wasm")]
 use super::{DEFAULT_MAX_MEMORY_MB, DEFAULT_TIMEOUT_SECONDS};
 use super::{
-    ActionRunner, ExecContext, Plugin, PluginInfo, PluginManager, PluginSettings,
+    startup::PluginsFile, ActionRunner, AssistantSettings, ExecContext, Plugin, PluginInfo,
+    PluginManager, PluginSettings, ASSISTANT,
 };
 use crate::name::validate_namespace;
 use crate::schema::{compile, validate_with};
@@ -47,8 +48,9 @@ struct Inner {
     reserved: RwLock<Vec<String>>,
     /// Held while loading, so two plugins cannot claim one name.
     loading: Mutex<()>,
-    #[cfg(feature = "wasm")]
-    installing: Mutex<()>,
+    assistant: RwLock<Arc<PluginSettings>>,
+    /// Held while changing `plugins.json`.
+    changing_file: Mutex<()>,
     /// Started when the first WASM plugin loads.
     #[cfg(feature = "wasm")]
     runtime: std::sync::Mutex<Option<Runtime>>,
@@ -81,11 +83,16 @@ impl LocalPluginManager {
             #[cfg(feature = "wasm")]
             reserved: RwLock::default(),
             loading: Mutex::default(),
-            #[cfg(feature = "wasm")]
-            installing: Mutex::default(),
+            assistant: RwLock::new(limits(AssistantSettings::default())),
+            changing_file: Mutex::default(),
             #[cfg(feature = "wasm")]
             runtime: Default::default(),
         }))
+    }
+
+    /// Set what the assistant may use, without saving it. It starts with the defaults.
+    pub fn use_assistant(&self, settings: AssistantSettings) {
+        *self.0.assistant.write().unwrap() = limits(settings);
     }
 
     /// Refuse to load or install plugins from folders under these names, in any
@@ -96,6 +103,13 @@ impl LocalPluginManager {
         #[cfg(feature = "wasm")]
         self.0.reserved.write().unwrap().extend(names);
     }
+}
+
+/// The assistant's settings, as those of a plugin.
+fn limits(settings: AssistantSettings) -> Arc<PluginSettings> {
+    let mut limits = PluginSettings::new(settings.allowed_actions);
+    limits.allowed_hosts = settings.allowed_hosts;
+    Arc::new(limits)
 }
 
 #[cfg(feature = "wasm")]
@@ -110,6 +124,9 @@ impl LocalPluginManager {
             .timeout_seconds
             .get_or_insert(DEFAULT_TIMEOUT_SECONDS);
         plugin.limit_memory(*settings.max_memory_mb.get_or_insert(DEFAULT_MAX_MEMORY_MB));
+        if !settings.trust_read_only {
+            plugin.distrust_read_only();
+        }
         let not_granted = folder.not_granted(&settings.allowed_actions);
         self.load(Arc::new(plugin), settings).await?;
         Ok(PluginInfo {
@@ -169,6 +186,9 @@ impl PluginManager for LocalPluginManager {
         let config = plugin.get_config();
         let name = config.name;
         validate_namespace(&name)?;
+        if name.eq_ignore_ascii_case(ASSISTANT) {
+            return Err(Error::InvalidName(format!("plugin `{name}`: the name is taken")));
+        }
         let _loading = self.0.loading.lock().await;
         if self.0.is_loaded(&name) {
             return Err(Error::AlreadyExists(format!("plugin `{name}`")));
@@ -213,7 +233,7 @@ impl PluginManager for LocalPluginManager {
     async fn install(&self, source: &Path, settings: PluginSettings) -> Result<PluginInfo> {
         let folders = self.0.folders()?;
         // One at a time, since each one rewrites `plugins.json`.
-        let _installing = self.0.installing.lock().await;
+        let _changing = self.0.changing_file.lock().await;
         let (source, plugins_dir) = (source.to_owned(), folders.plugins.clone());
         let staging = blocking(move || Staging::copy(&source, &plugins_dir)).await?;
         let (plugin, folder) = self.0.compile(staging.folder().to_owned()).await?;
@@ -241,11 +261,67 @@ impl PluginManager for LocalPluginManager {
     }
 
     async fn exec(&self, plugin: &str, action: &str, input: Value) -> Result<Value> {
-        self.0.run(plugin, None, plugin, action, input, 1).await
+        let caller = Caller::Plugin(plugin.to_owned(), None);
+        self.0.run(caller, plugin, action, input, 1).await
+    }
+
+    async fn exec_as_assistant(
+        &self,
+        plugin: &str,
+        action: &str,
+        input: Value,
+        confirmed: bool,
+    ) -> Result<Value> {
+        let settings = self.0.assistant.read().unwrap().clone();
+        if !settings.allowed_actions.allows(plugin, action) {
+            return Err(Error::NotAllowed(format!(
+                "the assistant may not run `{plugin}/{action}`"
+            )));
+        }
+        if !confirmed {
+            let action = self.0.action(plugin, action).await?;
+            if !action.spec.read_only {
+                return Err(Error::NotConfirmed(format!("`{plugin}/{}`", action.name)));
+            }
+        }
+        let caller = Caller::Assistant(settings);
+        self.0.run(caller, plugin, action, input, 1).await
+    }
+
+    async fn assistant(&self) -> Result<AssistantSettings> {
+        let limits = self.0.assistant.read().unwrap();
+        Ok(AssistantSettings {
+            allowed_actions: limits.allowed_actions.clone(),
+            allowed_hosts: limits.allowed_hosts.clone(),
+        })
+    }
+
+    async fn set_assistant(&self, settings: AssistantSettings) -> Result<()> {
+        let _changing = self.0.changing_file.lock().await;
+        if let Some(folders) = &self.0.folders {
+            std::fs::create_dir_all(&folders.plugins)?;
+            let mut file = PluginsFile::read(&folders.plugins)?;
+            file.assistant = Some(serde_json::to_value(&settings)?);
+            file.write(&folders.plugins)?;
+        }
+        self.use_assistant(settings);
+        Ok(())
     }
 }
 
+/// Who runs an action, having been found to be allowed to.
+enum Caller {
+    /// The plugin of this name. Its settings are `None` if it is run by the UI.
+    Plugin(String, Option<Arc<PluginSettings>>),
+    Assistant(Arc<PluginSettings>),
+}
+
 impl Inner {
+    async fn action(&self, plugin: &str, action: &str) -> Result<Action> {
+        let found = self.actions.get(plugin, action).await?;
+        found.ok_or_else(|| Error::NotFound(format!("action `{plugin}/{action}`")))
+    }
+
     /// Whether a plugin has this name, in any case: a plugin's name is also that
     /// of its folder and log file, which on Windows ignore case.
     fn is_loaded(&self, name: &str) -> bool {
@@ -255,12 +331,10 @@ impl Inner {
             .any(|loaded| loaded.eq_ignore_ascii_case(name))
     }
 
-    /// Run an action for a caller that has been found to be allowed to.
-    /// `caller_settings` are `None` for the UI, and `depth` counts this action.
+    /// Run an action. `depth` counts this one.
     async fn run(
         self: &Arc<Self>,
-        caller: &str,
-        caller_settings: Option<Arc<PluginSettings>>,
+        caller: Caller,
         plugin: &str,
         action: &str,
         input: Value,
@@ -269,18 +343,9 @@ impl Inner {
         // Bound first, so the lock is released before anything is awaited.
         let loaded = self.plugins.read().unwrap().get(plugin).cloned();
         let loaded = loaded.ok_or_else(|| Error::NotFound(format!("plugin `{plugin}`")))?;
-        let not_found = || Error::NotFound(format!("action `{plugin}/{action}`"));
-        let spec = self
-            .actions
-            .get(plugin, action)
-            .await?
-            .ok_or_else(not_found)?
-            .spec;
-        let config = self
-            .actions
-            .get_config(plugin, action)
-            .await?
-            .ok_or_else(not_found)?;
+        let spec = self.action(plugin, action).await?.spec;
+        let config = self.actions.get_config(plugin, action).await?;
+        let config = config.ok_or_else(|| Error::NotFound(format!("action `{plugin}/{action}`")))?;
         validate_with(&compile(&spec.input_schema)?, &input)?;
 
         let runner = Runner {
@@ -289,7 +354,11 @@ impl Inner {
             settings: loaded.settings.clone(),
             depth,
         };
-        let ctx = ExecContext::new(caller, caller_settings, config, Arc::new(runner));
+        let runner = Arc::new(runner);
+        let ctx = match caller {
+            Caller::Plugin(name, settings) => ExecContext::new(name, settings, config, runner),
+            Caller::Assistant(settings) => ExecContext::for_assistant(settings, config, runner),
+        };
         let running = loaded.plugin.exec(&ctx, action, input);
         let output = match loaded.settings.timeout_seconds {
             Some(seconds) => tokio::time::timeout(Duration::from_secs(seconds.get()), running)
@@ -345,15 +414,9 @@ impl ActionRunner for Runner {
                 "`{plugin}/{action}` would run more than {MAX_DEPTH} actions deep"
             )));
         }
+        let caller = Caller::Plugin(self.plugin.clone(), Some(self.settings.clone()));
         self.inner
-            .run(
-                &self.plugin,
-                Some(self.settings.clone()),
-                plugin,
-                action,
-                input,
-                self.depth + 1,
-            )
+            .run(caller, plugin, action, input, self.depth + 1)
             .await
     }
 }

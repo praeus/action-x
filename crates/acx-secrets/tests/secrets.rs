@@ -117,3 +117,18 @@ async fn the_credential_store_keeps_plugins_apart() {
         assert!(store.delete(owner, "token").await.unwrap(), "{owner}");
     }
 }
+
+#[tokio::test]
+async fn the_assistant_has_no_secrets_even_when_allowed_the_actions() {
+    let store = Arc::new(MemoryStore::default());
+    for namespace in ["gmail", "secrets", "assistant"] {
+        store.set(namespace, "token", "hidden").await.unwrap();
+    }
+    let secrets = Harness::new(SecretsPlugin::new(store)).await;
+    let token = json!({"name": "token"});
+    let set = json!({"name": "token", "value": "x"});
+    for (action, input) in [("get", &token), ("exists", &token), ("delete", &token), ("set", &set)] {
+        let error = secrets.assistant(action, input.clone()).await.unwrap_err();
+        assert_eq!(error.kind(), "not_allowed", "{action}");
+    }
+}

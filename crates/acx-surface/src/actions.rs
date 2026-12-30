@@ -23,6 +23,10 @@ pub struct ActionSpec {
     /// JSON Schema of the result, or `None` if the action returns nothing.
     #[serde(default)]
     pub output_schema: Option<Value>,
+    /// Whether the action only looks things up: it changes, sends and deletes
+    /// nothing. The assistant may run such an action without asking the user first.
+    #[serde(default)]
+    pub read_only: bool,
     /// When the action was created, in Unix time in milliseconds, as given by
     /// whoever supplies it. This is not when it was registered, which happens on
     /// every start.
@@ -38,6 +42,7 @@ impl ActionSpec {
             phrases: Vec::new(),
             input_schema,
             output_schema: None,
+            read_only: false,
             created_at: None,
         }
     }
@@ -49,6 +54,12 @@ impl ActionSpec {
 
     pub fn output(mut self, schema: Value) -> Self {
         self.output_schema = Some(schema);
+        self
+    }
+
+    /// Say that the action only looks things up: see [`ActionSpec::read_only`].
+    pub fn read_only(mut self) -> Self {
+        self.read_only = true;
         self
     }
 
@@ -116,8 +127,9 @@ pub enum MatchWords {
     /// search box.
     #[default]
     All,
-    /// At least one, as a whole word. Better matches rank higher. Suits spoken
-    /// sentences, which hold words that no action mentions.
+    /// At least one, as a whole word or another form of it (`emails` finds `email`;
+    /// English only). Better matches rank higher. Suits spoken sentences, which hold
+    /// words that no action mentions.
     Any,
 }
 

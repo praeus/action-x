@@ -9,7 +9,7 @@ use serde::de::DeserializeOwned;
 use serde::Deserialize;
 use serde_json::{json, Value};
 
-use crate::plugins::PLUGINS_FILE;
+use crate::plugins::{AssistantSettings, PLUGINS_FILE};
 use crate::{Error, Result};
 
 /// The name of the config file in the app data folder.
@@ -67,7 +67,8 @@ impl Folders {
 
     /// Like [`Folders::load`], after writing the files that are missing:
     /// `config.json` with the defaults, and a `plugins.json` that lists the
-    /// `standard` plugins, which are compiled into the app.
+    /// `standard` plugins, which are compiled into the app, and what the assistant may
+    /// use.
     ///
     /// This makes those plugins opt-out: removing one from the file turns it off.
     /// Files that exist are left alone, so it stays off, and one that a later
@@ -85,7 +86,7 @@ impl Folders {
             .collect();
         write_if_missing(
             &folders.plugins.join(PLUGINS_FILE),
-            &json!({ "plugins": plugins }),
+            &json!({ "plugins": plugins, "assistant": AssistantSettings::default() }),
         )?;
         Ok(folders)
     }
@@ -156,8 +157,9 @@ mod tests {
         assert_eq!(folders, Folders::new(&app_dir));
         let list = app_dir.join("plugins").join(PLUGINS_FILE);
         let listed: Value = read_json(&list).unwrap();
-        let expected = json!({"plugins": [{"internal": "http"}, {"internal": "env"}]});
-        assert_eq!(listed, expected);
+        let expected = json!([{"internal": "http"}, {"internal": "env"}]);
+        assert_eq!(listed["plugins"], expected);
+        assert_eq!(listed["assistant"], json!(AssistantSettings::default()));
 
         // Someone turns a plugin off, and the app gains another.
         let edited = r#"{"plugins": [{"internal": "env"}]}"#;
