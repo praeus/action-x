@@ -272,5 +272,12 @@ fn answers_follow_a_json_schema() {
         let bad = GenerateOptions::deterministic().json_schema(serde_json::json!({"$ref": "#/x"}));
         let error = llm.prompt("Hi", bad).await.unwrap_err();
         assert!(matches!(error, Error::InvalidSchema(_)), "{error}");
+        // This has a grammar, but llama.cpp refuses it.
+        let endless = serde_json::json!({
+            "$ref": "#/$defs/a", "$defs": { "a": { "$ref": "#/$defs/a" } }
+        });
+        let bad = GenerateOptions::deterministic().json_schema(endless);
+        let error = llm.prompt("Hi", bad).await.unwrap_err();
+        assert!(matches!(error, Error::InvalidSchema(_)), "{error}");
     })
 }
