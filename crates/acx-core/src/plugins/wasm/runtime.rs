@@ -197,8 +197,9 @@ impl Instance {
 }
 
 impl WasmPlugin {
-    /// Drop what the plugin says about which of its actions are read-only.
-    pub fn forget_read_only(&mut self) {
+    /// Do not believe the plugin about which of its actions are read-only: count none of
+    /// them as such, so that the assistant asks the user before running any.
+    pub fn distrust_read_only(&mut self) {
         for action in &mut self.config.actions {
             action.spec.read_only = false;
         }

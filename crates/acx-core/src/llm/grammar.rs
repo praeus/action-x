@@ -15,6 +15,10 @@ use crate::{Error, Result};
 /// without end.
 const MAX_DEPTH: usize = 64;
 
+/// Schemas with more parts than this are refused, counting a part each time that it is
+/// used. A small one can stand for billions of them.
+const MAX_PARTS: usize = 10_000;
+
 /// Longer limits on texts and lists are left to validation: llama.cpp writes repetitions
 /// out in full.
 const MAX_REPEAT: u64 = 500;
@@ -46,6 +50,7 @@ pub fn from_schema(schema: &Value) -> Result<String> {
         root: schema,
         rules: Vec::new(),
         references: BTreeMap::new(),
+        parts: 0,
     };
     let root = converter.visit(schema, 0)?;
     let mut grammar = format!("root ::= {root}\n{COMMON}");
@@ -72,6 +77,8 @@ struct Converter<'a> {
     rules: Vec<String>,
     /// The rules of the definitions that `$ref` points to.
     references: BTreeMap<String, String>,
+    /// How many were read so far.
+    parts: usize,
 }
 
 fn unsupported(what: impl std::fmt::Display) -> Error {
@@ -99,6 +106,10 @@ impl<'a> Converter<'a> {
     fn visit(&mut self, schema: &Value, depth: usize) -> Result<String> {
         if depth > MAX_DEPTH {
             return Err(unsupported("a schema nested this deep"));
+        }
+        self.parts += 1;
+        if self.parts > MAX_PARTS {
+            return Err(unsupported("a schema this large"));
         }
         let depth = depth + 1;
         let schema = match schema {
@@ -537,6 +548,19 @@ r5 ::= "{" space r0 r4 "}" space
         assert_eq!(grammar.matches(r#""\"id\"""#).count(), 2, "{grammar}");
         let all = rules(json!({ "allOf": [option("a"), option("b")] }));
         assert!(all.contains(r#""{" space r0 "," space r1  "}" space"#), "{all}");
+    }
+
+    #[test]
+    fn a_schema_that_stands_for_too_much_is_refused() {
+        // Each level has two options, and both are the next level.
+        let mut defs = Map::new();
+        for n in 0..40 {
+            let next = json!({ "$ref": format!("#/$defs/{}", n + 1) });
+            defs.insert(n.to_string(), json!({ "properties": {}, "oneOf": [next, next] }));
+        }
+        defs.insert("40".into(), json!({ "type": "object" }));
+        let result = from_schema(&json!({ "$ref": "#/$defs/0", "$defs": defs }));
+        assert!(matches!(result, Err(Error::InvalidSchema(_))), "{result:?}");
     }
 
     #[test]
