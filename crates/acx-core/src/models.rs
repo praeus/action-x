@@ -78,6 +78,8 @@ async fn ensure_file(
         dest.file_name().unwrap_or_default().to_string_lossy(),
         uuid::Uuid::new_v4().simple()
     ));
+    remove_abandoned(&dest).await;
+    let _cleanup = RemoveOnDrop(&partial);
     let mut out = tokio::fs::File::create(&partial).await?;
     let mut downloaded = 0u64;
     let mut last_report = 0u64;
@@ -106,7 +108,6 @@ async fn ensure_file(
     drop(out);
     if let Some(total) = total {
         if downloaded != total {
-            let _ = tokio::fs::remove_file(&partial).await;
             return Err(Error::Download(format!(
                 "{}: expected {total} bytes, got {downloaded}",
                 file.url
@@ -114,13 +115,44 @@ async fn ensure_file(
         }
     }
     if let Err(e) = tokio::fs::rename(&partial, &dest).await {
-        let _ = tokio::fs::remove_file(&partial).await;
         // Someone else finished the same download first.
         if !tokio::fs::try_exists(&dest).await? {
             return Err(e.into());
         }
     }
     Ok(dest)
+}
+
+/// Removes a file that is still there when this goes, as after an error.
+struct RemoveOnDrop<'a>(&'a Path);
+
+impl Drop for RemoveOnDrop<'_> {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(self.0);
+    }
+}
+
+/// Remove what is left of downloads of `dest` that ended with the app, and can be
+/// gigabytes. One that was written to within the hour may still be going on.
+async fn remove_abandoned(dest: &Path) {
+    let (Some(dir), Some(name)) = (dest.parent(), dest.file_name()) else {
+        return;
+    };
+    let prefix = format!("{}.", name.to_string_lossy());
+    let Ok(mut files) = tokio::fs::read_dir(dir).await else {
+        return;
+    };
+    while let Ok(Some(file)) = files.next_entry().await {
+        let name = file.file_name().to_string_lossy().into_owned();
+        if !name.starts_with(&prefix) || !name.ends_with(".part") {
+            continue;
+        }
+        let modified = file.metadata().await.and_then(|m| m.modified());
+        let age = modified.ok().and_then(|at| at.elapsed().ok());
+        if age.is_some_and(|age| age.as_secs() > 3600) {
+            let _ = tokio::fs::remove_file(file.path()).await;
+        }
+    }
 }
 
 /// Wait until a status channel reports [`ModelStatus::Ready`], or fail if it
@@ -137,5 +169,32 @@ pub(crate) async fn wait_ready(
     match &*status {
         ModelStatus::Failed { error } => Err(Error::ModelUnavailable(error.clone())),
         _ => Ok(()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn only_abandoned_downloads_of_the_same_file_are_removed() {
+        let dir = tempfile::tempdir().unwrap();
+        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(7200);
+        for (name, is_old) in [
+            ("a.gguf.1.part", true),
+            ("a.gguf.2.part", false),
+            ("b.gguf.1.part", true),
+            ("a.gguf", true),
+        ] {
+            let file = std::fs::File::create(dir.path().join(name)).unwrap();
+            if is_old {
+                file.set_modified(old).unwrap();
+            }
+        }
+        remove_abandoned(&dir.path().join("a.gguf")).await;
+        let files = std::fs::read_dir(dir.path()).unwrap();
+        let mut left: Vec<_> = files.map(|f| f.unwrap().file_name()).collect();
+        left.sort();
+        assert_eq!(left, ["a.gguf", "a.gguf.2.part", "b.gguf.1.part"]);
     }
 }

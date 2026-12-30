@@ -1,7 +1,7 @@
 //! [`LLMManager`] on llama.cpp.
 //!
 //! A tokio task owns the model. On start it downloads the GGUF file if it is
-//! missing. A thread of the blocking pool then loads it and runs the requests, which
+//! missing, and loads it. A thread of the blocking pool then runs the requests, which
 //! are queued on a channel, one at a time. That keeps the (large) model in memory
 //! once, serializes access to it, and lets all requests share one context.
 
@@ -38,8 +38,8 @@ pub struct LlmConfig {
     /// Where model files are kept (and downloaded to).
     pub model_dir: PathBuf,
     /// The GGUF model. `None` picks one of the default models: the
-    /// [`large_model`](Self::large_model) if there is a graphics card with room for it,
-    /// else the [`default_model`](Self::default_model).
+    /// [`large_model`](Self::large_model) if it can run on a graphics card, else the
+    /// [`default_model`](Self::default_model).
     pub model: Option<ModelFile>,
     /// Context window in tokens (prompt + response). Capped at what the model
     /// was trained for.
@@ -167,58 +167,77 @@ fn backend() -> &'static LlamaBackend {
 async fn run(
     config: LlmConfig,
     status: watch::Sender<ModelStatus>,
-    requests: mpsc::Receiver<Request>,
+    mut requests: mpsc::Receiver<Request>,
 ) {
-    let path = find_model(&config, &status).await;
-    let served = tokio::task::spawn_blocking(move || {
-        let loaded = path.and_then(|path| {
-            status.send_replace(ModelStatus::Loading);
-            load(&config, &path)
-        });
-        match loaded {
-            Ok(model) => {
-                status.send_replace(ModelStatus::Ready);
-                serve(&model, &config, requests);
+    let model = match open(&config, &status).await {
+        Ok(model) => model,
+        Err(e) => {
+            tracing::error!("llm failed to load: {e}");
+            let error = e.to_string();
+            status.send_replace(ModelStatus::Failed { error: error.clone() });
+            while let Some(request) = requests.recv().await {
+                let refusal = Error::ModelUnavailable(error.clone());
+                let _ = request.out.send(Err(refusal)).await;
             }
-            Err(e) => {
-                tracing::error!("llm failed to load: {e}");
-                let error = e.to_string();
-                status.send_replace(ModelStatus::Failed { error: error.clone() });
-                refuse(&error, requests);
-            }
+            return;
         }
-    });
+    };
+    status.send_replace(ModelStatus::Ready);
+    let served = tokio::task::spawn_blocking(move || serve(&model, &config, requests));
     if let Err(e) = served.await {
         tracing::error!("llm stopped: {e}");
     }
 }
 
-/// The path of the model file, which is downloaded if it is missing.
-async fn find_model(config: &LlmConfig, status: &watch::Sender<ModelStatus>) -> Result<PathBuf> {
-    let model = match &config.model {
-        Some(model) => model.clone(),
-        // Starting the graphics driver takes a while.
-        None => tokio::task::spawn_blocking(pick_model).await.map_err(llm_err)?,
-    };
-    let paths = ensure_files(&[model], &config.model_dir, status).await?;
-    Ok(paths.into_iter().next().expect("one path for one file"))
-}
-
-fn pick_model() -> ModelFile {
-    backend();
-    match GraphicsCard::find() {
-        Some(card) if card.has_room_for(LARGE_MODEL_SIZE) => LlmConfig::large_model(),
-        _ => LlmConfig::default_model(),
+/// Load the model that `config` names, or one of the default ones.
+async fn open(config: &LlmConfig, status: &watch::Sender<ModelStatus>) -> Result<LlamaModel> {
+    if let Some(model) = &config.model {
+        return fetch_and_load(config, model, false, status).await;
     }
+    let room = || {
+        backend();
+        GraphicsCard::find().is_some_and(|card| card.has_room_for(LARGE_MODEL_SIZE))
+    };
+    // Starting the graphics driver takes a while.
+    if config.gpu_layers != Some(0) && blocking(room).await? {
+        // Without the card this one is too slow, and it may not even have been downloaded.
+        match fetch_and_load(config, &LlmConfig::large_model(), true, status).await {
+            Err(e) => tracing::warn!("using the smaller model: {e}"),
+            loaded => return loaded,
+        }
+    }
+    fetch_and_load(config, &LlmConfig::default_model(), false, status).await
 }
 
-fn load(config: &LlmConfig, path: &Path) -> Result<LlamaModel> {
+/// Load a model, which is downloaded first if its file is missing. With `card_only` this
+/// fails if it cannot run on the graphics card.
+async fn fetch_and_load(
+    config: &LlmConfig,
+    model: &ModelFile,
+    card_only: bool,
+    status: &watch::Sender<ModelStatus>,
+) -> Result<LlamaModel> {
+    let paths = ensure_files(std::slice::from_ref(model), &config.model_dir, status).await?;
+    let path = paths.into_iter().next().expect("one path for one file");
+    status.send_replace(ModelStatus::Loading);
+    let config = config.clone();
+    blocking(move || load(&config, &path, card_only)).await?
+}
+
+async fn blocking<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> Result<T> {
+    tokio::task::spawn_blocking(work).await.map_err(llm_err)
+}
+
+fn load(config: &LlmConfig, path: &Path, card_only: bool) -> Result<LlamaModel> {
     backend();
     let size = std::fs::metadata(path)?.len();
     let card = GraphicsCard::find().filter(|card| match config.gpu_layers {
         Some(layers) => layers > 0,
         None => card.has_room_for(size),
     });
+    if card_only && card.is_none() {
+        return Err(Error::Llm("the graphics card has no room for the model".into()));
+    }
     let load_on = |card: Option<&GraphicsCard>| {
         let place = card.map_or("the processor", |card| &card.name);
         tracing::info!("loading {} on {place}", path.display());
@@ -232,7 +251,7 @@ fn load(config: &LlmConfig, path: &Path) -> Result<LlamaModel> {
     };
     match load_on(card.as_ref()) {
         // Another program may have taken the memory.
-        Err(e) if card.is_some() && config.gpu_layers.is_none() => {
+        Err(e) if card.is_some() && config.gpu_layers.is_none() && !card_only => {
             tracing::warn!("the graphics card cannot be used: {e}");
             load_on(None)
         }
@@ -267,13 +286,6 @@ fn serve(model: &LlamaModel, config: &LlmConfig, mut requests: mpsc::Receiver<Re
         if let Err(e) = result {
             let _ = out.blocking_send(Err(e));
         }
-    }
-}
-
-/// Answer every request with the reason why there is no model.
-fn refuse(error: &str, mut requests: mpsc::Receiver<Request>) {
-    while let Some(request) = requests.blocking_recv() {
-        let _ = request.out.blocking_send(Err(Error::ModelUnavailable(error.to_owned())));
     }
 }
 

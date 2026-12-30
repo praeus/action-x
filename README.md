@@ -398,7 +398,7 @@ Stream<String>` (dropping the stream stops generation). `GenerateOptions` has
 system prompt, max tokens, temperature/top-k/top-p, seed, `raw` to skip the
 chat template, and `json_schema` or `choices`. On start a tokio task downloads the model if needed
 (on desktop Qwen3.5-4B Q4_K_M, ~2.7 GB, which needs about 4.5 GB of memory; on Android
-Qwen2.5-0.5B-Instruct Q4_K_M, ~490 MB). A thread of the blocking pool loads it, then
+Qwen2.5-0.5B-Instruct Q4_K_M, ~490 MB) and loads it, and then
 serves queued requests one at a time. `status()` reports
 pending/downloading (with progress)/loading/ready/failed; requests made
 before the model is ready wait for it.
@@ -406,7 +406,8 @@ before the model is ready wait for it.
 Builds with the feature `vulkan` run the model on the graphics card if it fits in the
 card's free memory, else on the processor. With about 7 GB free the default model is
 Qwen3.5-9B Q4_K_M (~5.7 GB), which picks the right action more often. This is decided on
-every start, so the app may download both models. `LlmConfig` can set the model and the
+every start, so the app may download both models. If the larger one cannot be downloaded or
+does not run on the card, the app uses the other. `LlmConfig` can set the model and the
 number of layers on the card instead.
 
 With `json_schema`, the answer is JSON that follows the schema. The schema becomes a GBNF
