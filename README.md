@@ -407,7 +407,8 @@ Builds with the feature `vulkan` run the model on the graphics card if it fits i
 card's free memory, else on the processor. With about 7 GB free the default model is
 Qwen3.5-9B Q4_K_M (~5.7 GB), which picks the right action more often. This is decided on
 every start, so the app may download both models. If the larger one cannot be downloaded or
-does not run on the card, the app uses the other. `LlmConfig` can set the model and the
+does not run on the card, the app uses the other. The first start on a card can take half a
+minute longer, while its driver compiles shaders. `LlmConfig` can set the model and the
 number of layers on the card instead.
 
 With `json_schema`, the answer is JSON that follows the schema. The schema becomes a GBNF
