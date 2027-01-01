@@ -9,7 +9,7 @@ use std::sync::Arc;
 use acx_env::EnvStore;
 use acx_secrets::{KeyringStore, SecretStore};
 use acx_core::{Folders, LocalManager, Manager, ManagerConfig};
-use tauri::Manager as _;
+use tauri::{Manager as _, WebviewWindowBuilder};
 
 /// Shared with every command.
 pub struct AppState(pub Arc<dyn Manager>);
@@ -46,6 +46,11 @@ pub fn run() {
             app.manage(AppState(Arc::new(manager)));
             app.manage(Env(env));
             app.manage(Secrets(secrets));
+            // Not created by Tauri itself (`create` in tauri.conf.json), which would do so
+            // before this: commands of the page fail until the states above are there.
+            for window in &app.config().app.windows {
+                WebviewWindowBuilder::from_config(app.handle(), window)?.build()?;
+            }
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![

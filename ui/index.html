@@ -249,11 +249,15 @@
       async function poll() {
         const show = (s) => s.state + (s.state === "downloading" && s.total
           ? ` ${Math.round((100 * s.downloaded) / s.total)}%` : "");
-        const llm = await invoke("llm_status");
-        $("llm").textContent = show(llm);
-        llmIsReady = llm.state === "ready";
-        if (llmIsReady && $("message").textContent === WAITING) say("Thinking…");
-        $("asr").textContent = show(await invoke("transcription_status"));
+        try {
+          const llm = await invoke("llm_status");
+          $("llm").textContent = show(llm);
+          llmIsReady = llm.state === "ready";
+          if (llmIsReady && $("message").textContent === WAITING) say("Thinking…");
+          $("asr").textContent = show(await invoke("transcription_status"));
+        } catch (error) {
+          console.warn("no status:", error);
+        }
         setTimeout(poll, 1000);
       }
 
