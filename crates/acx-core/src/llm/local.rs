@@ -302,9 +302,9 @@ fn new_context<'m>(model: &'m LlamaModel, config: &LlmConfig) -> Result<LlamaCon
 /// request would seem stuck.
 fn warm_up(ctx: &mut LlamaContext) -> Result<()> {
     let mut batch = LlamaBatch::new(BATCH, 1);
-    // A long prompt, the end of one, and an answer, which comes token by token. They use
-    // different shaders.
-    for length in [BATCH, 40, 1] {
+    // Prompts of any length, and answers, which come token by token. The shaders for
+    // multiplying matrices depend on the length, with limits such as 128 and 256.
+    for length in [BATCH, 200, 100, 40, 1] {
         let length = length.min(ctx.n_ctx() as usize);
         batch.clear();
         for pos in 0..length {
