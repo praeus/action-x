@@ -401,7 +401,8 @@ chat template, and `json_schema` or `choices`. On start a tokio task downloads t
 Qwen3.5-2B Q4_K_M, ~1.3 GB, which needs about 2.7 GB of memory) and loads it, and then
 serves queued requests one at a time. `status()` reports
 pending/downloading (with progress)/loading/ready/failed; requests made
-before the model is ready wait for it.
+before the model is ready wait for it. A download that breaks off goes on where it was, unless
+the app was closed.
 
 Builds with the feature `vulkan` run the model on the graphics card if it fits in the
 card's free memory, else on the processor. With about 7 GB free the default model is
