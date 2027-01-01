@@ -4,7 +4,7 @@ use llama_cpp_2::model::params::LlamaModelParams;
 use llama_cpp_2::{list_llama_ggml_backend_devices, LlamaBackendDeviceType};
 
 use super::local::llm_err;
-use crate::{Error, Result};
+use crate::Result;
 
 /// Graphics memory needed beside the model file, for the context and for working
 /// memory: about 1 GB with Qwen3.5 4B and 0.4 GB with 9B, plus some to spare.
@@ -62,7 +62,7 @@ pub fn check_processor() -> Result<()> {
     if has!("dotprod") && has!("i8mm") {
         return Ok(());
     }
-    Err(Error::Llm("this phone's processor is too old for the language model".into()))
+    Err(crate::Error::Llm("this phone's processor is too old for the language model".into()))
 }
 
 #[cfg(not(all(target_os = "android", target_arch = "aarch64")))]
