@@ -433,6 +433,14 @@ pub async fn secret_delete(
     secrets.0.delete(&plugin, &name).await
 }
 
+// ----- models ------------------------------------------------------------
+
+/// Download the models whose status is `not_downloaded`. The user has to have agreed.
+#[tauri::command]
+pub async fn models_download(app: tauri::AppHandle) -> Result<()> {
+    crate::downloads::start(&app).await
+}
+
 // ----- llm ---------------------------------------------------------------
 
 #[tauri::command]

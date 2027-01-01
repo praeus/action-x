@@ -2,6 +2,7 @@
 //! commands (see `commands.rs`).
 
 mod commands;
+mod downloads;
 mod plugins;
 
 use std::sync::Arc;
@@ -30,6 +31,7 @@ pub fn run() {
         .try_init();
 
     tauri::Builder::default()
+        .plugin(downloads::plugin())
         .setup(|app| {
             let app_dir = app.path().app_data_dir()?;
             tracing::info!("app data directory: {}", app_dir.display());
@@ -86,6 +88,7 @@ pub fn run() {
             commands::secret_set,
             commands::secret_exists,
             commands::secret_delete,
+            commands::models_download,
             commands::llm_status,
             commands::llm_prompt,
             commands::llm_prompt_stream,

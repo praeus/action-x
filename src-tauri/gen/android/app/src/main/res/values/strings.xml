@@ -1,4 +1,6 @@
 <resources>
     <string name="app_name">"Action X"</string>
     <string name="main_activity_title">"Action X"</string>
+    <string name="downloads">Downloads</string>
+    <string name="downloading_models">Downloading the models</string>
 </resources>

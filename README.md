@@ -400,9 +400,16 @@ chat template, and `json_schema` or `choices`. On start a tokio task downloads t
 (on desktop Qwen3.5-4B Q4_K_M, ~2.7 GB, which needs about 4.5 GB of memory; on Android
 Qwen3.5-2B Q4_K_M, ~1.3 GB, which needs about 2.7 GB of memory) and loads it, and then
 serves queued requests one at a time. `status()` reports
-pending/downloading (with progress)/loading/ready/failed; requests made
-before the model is ready wait for it. A download that breaks off goes on where it was, unless
-the app was closed.
+pending/not_downloaded/downloading (with progress)/loading/ready/failed; requests made
+before the model is ready wait for it. A download that breaks off goes on where it was, also
+after a restart.
+
+With `ask_before_download`, the default on Android, a missing model is not downloaded until
+`download()` is called, and requests fail until then. The app's page shows the size and a
+button. On Android the download goes on while the app is not on screen, with a
+notification: as a [user-initiated data transfer](https://developer.android.com/develop/background-work/background-tasks/uidt)
+on Android 14 and later, else as a foreground service (`src-tauri/src/downloads.rs`,
+`Downloads.kt`). The transcription model works the same way.
 
 Builds with the feature `vulkan` run the model on the graphics card if it fits in the
 card's free memory, else on the processor. With about 7 GB free the default model is
@@ -461,7 +468,7 @@ Models are downloaded to the models folder and loaded from it: see
 remove_field/merge_upsert/exists/delete/verify/list/search`,
 `action_get/list/search`, `plugin_list`, `plugin_exec`, `plugin_install`,
 `command_propose`, `command_run`, `assistant_get/set`,
-`env_list/set/delete`, `secret_set/exists/delete`, `llm_status`,
+`env_list/set/delete`, `secret_set/exists/delete`, `models_download`, `llm_status`,
 `llm_prompt`, `llm_prompt_stream` (streams `{event: "token" | "done" |
 "error"}` over a `Channel`), `transcription_status`, `transcribe` (samples +
 sample rate), `transcribe_wav`. The `doc_*`
