@@ -465,9 +465,10 @@ does not run on the card, the app uses the other. The first start on a card can 
 minute longer, while its driver compiles shaders. `LlmConfig` can set the model and the
 number of layers on the card instead.
 
-The context window holds a prompt and its answer, and larger models get a larger one: 4096
-tokens under 2 GB and on Android, 8192 under 5 GB and for any larger model on the processor,
-and 16,384 above that on the graphics card, or as much of it as the card's free memory allows.
+The context window holds a prompt and its answer, and larger models get a larger one: on
+a graphics card 4096 tokens under 2 GB, 8192 under 5 GB, and 16,384 above that, or as much of
+it as the card's free memory allows. On the processor it is 4096, as reading is slow there: a
+4B model takes over two minutes for 8192 tokens.
 `models()` says how large it is. `start_of(text, tokens)` cuts a text to so many tokens.
 
 When the settings ask for another model, the current request is finished first, and later

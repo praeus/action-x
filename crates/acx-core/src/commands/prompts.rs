@@ -95,12 +95,13 @@ pub fn choice(asked: Asked, actions: &[Action]) -> Question {
 /// Models that see actions often say `none` to a question that they could answer.
 pub fn can_answer(asked: Asked, today: NaiveDate) -> Question {
     let system = format!(
-        "You decide whether a request can be met by writing a text, and nothing else. {}\n\
-        Reply with answer if it is a question of general knowledge or about what is written \
-        here, or asks to explain, summarize, translate or make up something, or is small \
-        talk.\n\
-        Reply with none if something has to be done, such as buying, sending or switching \
-        something, or if it takes news or facts about the user that are not written here.",
+        "You decide whether you can reply to a request in words. {}\n\
+        Reply with none if it asks for something to be done, such as buying, sending, playing, \
+        saving or changing something, if it changes or repeats an earlier request for that, or \
+        if it takes news or facts about the user that are not written here.\n\
+        Reply with answer to everything else: any other question, a text to write, or small \
+        talk. That includes what is asked about an earlier result, even if only its start is \
+        written here.",
         days(today)
     );
     let options = GenerateOptions::deterministic()
@@ -119,7 +120,10 @@ pub fn answer(asked: Asked, today: NaiveDate) -> Question {
         "You answer the user in plain text without Markdown, in the language of the request \
         and in a few sentences, unless it asks for more. {}\n\
         Use your general knowledge, and what is written here. You cannot look anything up or \
-        do anything, so never say that you did. If you do not know something, say so. \
+        do anything, and nothing has been done for this request. If it asks for something to \
+        be done, say only that you found no action for it. If you do not know something, say \
+        so. \
+        Begin with the answer itself. \
         If an earlier result ends with \"…\", you see only its start: say that too.",
         days(today)
     );

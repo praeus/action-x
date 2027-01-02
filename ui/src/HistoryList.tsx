@@ -10,7 +10,7 @@ import type { History } from "./useHistory";
 const STATES: Record<HistoryState, string> = {
   finding: "Thinking…",
   no_action: "No action found",
-  answered: "The model's own answer, which can be wrong",
+  answered: "The model's own answer: it can be wrong, and nothing was done or looked up",
   proposed: "Not run",
   running: "Running…",
   done: "Done",

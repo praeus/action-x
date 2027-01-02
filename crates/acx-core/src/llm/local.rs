@@ -778,19 +778,17 @@ const SMALL_CONTEXT: u32 = 4096;
 /// The context windows to try for a model of so many bytes, the largest first. It grows with
 /// the model, as larger ones make more of a long text. `spare` is what is left on the graphics
 /// card beside the model and a small context, of which each token takes `per_token`.
-/// On the processor reading is slow, so a context over 8192 would hardly be used; and phones
-/// have no memory for more than the small one.
+/// On the processor the small one is enough: there a 4B model takes over two minutes to read
+/// 8192 tokens. Phones have no memory for more either.
 fn context_sizes(model: u64, spare: Option<u64>, per_token: u64) -> Vec<u32> {
     let largest = match model {
-        _ if cfg!(target_os = "android") => SMALL_CONTEXT,
+        _ if spare.is_none() => SMALL_CONTEXT,
         ..2_000_000_000 => SMALL_CONTEXT,
         2_000_000_000..5_000_000_000 => 8192,
-        _ if spare.is_none() => 8192,
         _ => 16_384,
     };
     let fits = |size: &u32| {
-        let more = u64::from(size - SMALL_CONTEXT) * per_token;
-        spare.is_none_or(|spare| more <= spare)
+        u64::from(size - SMALL_CONTEXT) * per_token <= spare.unwrap_or(0)
     };
     [16_384, 8192, SMALL_CONTEXT].into_iter().filter(|size| *size <= largest).filter(fits).collect()
 }
@@ -1178,6 +1176,18 @@ impl Utf8Buffer {
 #[cfg(test)]
 mod tests {
     use super::Utf8Buffer;
+
+    #[test]
+    fn larger_models_get_a_larger_context_if_the_card_has_room() {
+        let (small, medium, large) = (1_300_000_000, 2_700_000_000, 5_700_000_000);
+        let sizes = |model, spare| super::context_sizes(model, spare, 128 * 1024);
+        assert_eq!(sizes(large, Some(4_000_000_000)), [16_384, 8192, 4096]);
+        assert_eq!(sizes(large, Some(1_000_000_000)), [8192, 4096]);
+        assert_eq!(sizes(large, Some(100_000_000)), [4096]);
+        assert_eq!(sizes(medium, Some(4_000_000_000)), [8192, 4096]);
+        assert_eq!(sizes(small, Some(4_000_000_000)), [4096]);
+        assert_eq!(sizes(large, None), [4096]);
+    }
 
     #[test]
     fn utf8_buffer_holds_partial_characters() {
