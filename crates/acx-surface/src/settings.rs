@@ -143,7 +143,8 @@ impl Settings {
 
 /// Keeps the [`Settings`]. Only for the user, through the UI: no plugin surfaces this.
 ///
-/// Models are loaded again when a setting of theirs changes.
+/// Models are loaded again when a setting of theirs changes, and the files of those that are
+/// not chosen any more are deleted.
 #[async_trait]
 pub trait SettingsManager: Send + Sync {
     async fn get(&self) -> Result<Settings>;

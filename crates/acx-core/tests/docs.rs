@@ -236,110 +236,6 @@ async fn exists_and_delete() {
     assert!(!db.exists(NS, Namespace, "p1").await.unwrap());
 }
 
-// ----- fields ----------------------------------------------------------------
-
-#[tokio::test]
-async fn get_field() {
-    let db = db_with_people().await;
-    assert_eq!(
-        db.get_field(NS, Namespace, "p1", "/address/city")
-            .await
-            .unwrap(),
-        Some(json!("London"))
-    );
-    assert_eq!(
-        db.get_field(NS, Namespace, "p1", "address.city")
-            .await
-            .unwrap(),
-        Some(json!("London"))
-    );
-    assert_eq!(
-        db.get_field(NS, Namespace, "p1", "")
-            .await
-            .unwrap()
-            .unwrap()["age"],
-        json!(36)
-    );
-    assert_eq!(
-        db.get_field(NS, Namespace, "p1", "/address/zip")
-            .await
-            .unwrap(),
-        None
-    );
-    assert!(matches!(
-        db.get_field(NS, Namespace, "nope", "/name").await,
-        Err(Error::NotFound(_))
-    ));
-}
-
-#[tokio::test]
-async fn set_field_creates_paths_and_validates() {
-    let db = db_with_people().await;
-    let e = db
-        .set_field(NS, Namespace, "p1", "/age", json!(37))
-        .await
-        .unwrap();
-    assert_eq!(e.contents["age"], json!(37));
-
-    let e = db
-        .set_field(NS, Namespace, "p1", "address.zip", json!("NW1"))
-        .await
-        .unwrap();
-    assert_eq!(
-        e.contents["address"],
-        json!({"city": "London", "zip": "NW1"})
-    );
-
-    db.set_field(NS, Namespace, "p1", "/tags", json!(["math"]))
-        .await
-        .unwrap();
-    let e = db
-        .set_field(NS, Namespace, "p1", "/tags/-", json!("poetry"))
-        .await
-        .unwrap();
-    assert_eq!(e.contents["tags"], json!(["math", "poetry"]));
-
-    // Schema violation: nothing is written.
-    assert!(matches!(
-        db.set_field(NS, Namespace, "p1", "/age", json!("old"))
-            .await,
-        Err(Error::Validation(_))
-    ));
-    assert_eq!(
-        db.get_field(NS, Namespace, "p1", "/age").await.unwrap(),
-        Some(json!(37))
-    );
-
-    // Path through a scalar.
-    assert!(matches!(
-        db.set_field(NS, Namespace, "p1", "/age/years", json!(1))
-            .await,
-        Err(Error::InvalidPath(_))
-    ));
-    assert!(matches!(
-        db.set_field(NS, Namespace, "nope", "/a", json!(1)).await,
-        Err(Error::NotFound(_))
-    ));
-}
-
-#[tokio::test]
-async fn remove_field() {
-    let db = db_with_people().await;
-    let e = db
-        .remove_field(NS, Namespace, "p1", "/address")
-        .await
-        .unwrap();
-    assert_eq!(e.contents, json!({"name": "Ada Lovelace", "age": 36}));
-    // Removing a required field breaks the schema.
-    assert!(matches!(
-        db.remove_field(NS, Namespace, "p1", "/name").await,
-        Err(Error::Validation(_))
-    ));
-    // Absent field: unchanged.
-    let same = db.remove_field(NS, Namespace, "p1", "/nope").await.unwrap();
-    assert_eq!(same.updated_at, e.updated_at);
-}
-
 // ----- merge upsert ------------------------------------------------------------
 
 #[tokio::test]
@@ -393,8 +289,8 @@ async fn merge_upsert_creates_then_merges() {
         Err(Error::Validation(_))
     ));
     assert_eq!(
-        db.get_field(NS, Namespace, "x", "/name").await.unwrap(),
-        Some(json!("Ada L."))
+        db.get_contents(NS, Namespace, "x").await.unwrap(),
+        Some(json!({"name": "Ada L.", "age": 36}))
     );
 }
 
@@ -631,7 +527,7 @@ async fn search_combines_with_filters_sorting_and_paging() {
 #[tokio::test]
 async fn search_index_follows_updates_and_deletes() {
     let db = db_with_notes().await;
-    db.set_field(NS, Namespace, "n1", "/body", json!("apples and pears"))
+    db.merge_upsert(NS, Namespace, "n1", None, json!({"body": "apples and pears"}))
         .await
         .unwrap();
     let page = db.search(NS, "bread", &ListQuery::new()).await.unwrap();
@@ -675,11 +571,12 @@ async fn data_persists_across_reopen() {
     }
     let db = LocalDocManager::open(&path).await.unwrap();
     assert_eq!(
-        db.get_field(NS, Namespace, "p", "/name").await.unwrap(),
-        Some(json!("Ada"))
+        db.get_contents(NS, Namespace, "p").await.unwrap(),
+        Some(json!({"name": "Ada"}))
     );
     assert!(matches!(
-        db.set_field(NS, Namespace, "p", "/age", json!(-5)).await,
+        db.merge_upsert(NS, Namespace, "p", None, json!({"age": -5}))
+            .await,
         Err(Error::Validation(_))
     ));
     assert_eq!(
@@ -689,7 +586,7 @@ async fn data_persists_across_reopen() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn concurrent_field_updates_are_not_lost() {
+async fn concurrent_changes_are_not_lost() {
     let db = std::sync::Arc::new(db().await);
     db.create(NS, Namespace, "c", None, json!({}))
         .await
@@ -698,7 +595,7 @@ async fn concurrent_field_updates_are_not_lost() {
         .map(|i| {
             let db = db.clone();
             tokio::spawn(async move {
-                db.set_field(NS, Namespace, "c", &format!("/k{i}"), json!(i))
+                db.merge_upsert(NS, Namespace, "c", None, json!({ format!("k{i}"): i }))
                     .await
                     .unwrap();
                 db.merge_upsert(NS, Namespace, "c", None, json!({ format!("m{i}"): i }))
@@ -762,7 +659,7 @@ async fn the_same_name_in_two_namespaces_is_two_documents() {
     let d = db.get("home", Namespace, "shared").await.unwrap().unwrap();
     assert_eq!((d.namespace.as_str(), d.name.as_str()), ("home", "shared"));
 
-    db.set_field("home", Namespace, "shared", "/n", json!(10))
+    db.merge_upsert("home", Namespace, "shared", None, json!({"n": 10}))
         .await
         .unwrap();
     db.merge_upsert("home", Namespace, "shared", None, json!({"extra": true}))
@@ -870,20 +767,12 @@ async fn every_operation_can_act_on_the_global_scope() {
     db.set_contents("work", Global, "d", json!({"b": 1}))
         .await
         .unwrap();
-    db.set_field("work", Global, "d", "/c", json!(2))
+    db.merge_upsert("work", Global, "d", None, json!({"b": null, "c": 2}))
         .await
         .unwrap();
-    db.merge_upsert("work", Global, "d", None, json!({"e": 3}))
-        .await
-        .unwrap();
-    db.remove_field("work", Global, "d", "/b").await.unwrap();
     assert_eq!(
         db.get_contents("home", Global, "d").await.unwrap(),
-        Some(json!({"c": 2, "e": 3}))
-    );
-    assert_eq!(
-        db.get_field("home", Global, "d", "/c").await.unwrap(),
-        Some(json!(2))
+        Some(json!({"c": 2}))
     );
     db.verify("home", Global, "d").await.unwrap();
     assert!(db.exists("home", Global, "d").await.unwrap());
@@ -987,9 +876,6 @@ async fn invalid_names_are_rejected_everywhere() {
             rejected!(db.get(ns, scope, name));
             rejected!(db.get_contents(ns, scope, name));
             rejected!(db.set_contents(ns, scope, name, json!({})));
-            rejected!(db.get_field(ns, scope, name, "/a"));
-            rejected!(db.set_field(ns, scope, name, "/a", json!(1)));
-            rejected!(db.remove_field(ns, scope, name, "/a"));
             rejected!(db.merge_upsert(ns, scope, name, None, json!({})));
             rejected!(db.exists(ns, scope, name));
             rejected!(db.delete(ns, scope, name));

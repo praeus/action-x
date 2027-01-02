@@ -167,9 +167,10 @@ test("each button shows how far its model is, and nothing runs before", async ()
   commands.llm_status = () => ({ state: "downloading", file: "m", downloaded: 1, total: 4 });
   commands.transcription_status = () => ({ state: "loading" });
   render(<App />);
-  const button = await screen.findByRole("button", { name: "Do it 25%" });
+  const button = await screen.findByRole("button", { name: "Do it: Downloading 25%" });
+  expect(button.textContent).toBe("Downloading 25%");
   expect(button.hasAttribute("disabled")).toBe(true);
-  screen.getByRole("button", { name: "Transcribe loading" });
+  screen.getByRole("button", { name: "Transcribe: Loading…" });
   await userEvent.type(screen.getByLabelText("What to do"), "x{Enter}");
   expect(calls).toEqual([]);
 });

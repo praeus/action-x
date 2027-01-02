@@ -386,7 +386,7 @@ async fn a_plugin_sees_only_what_it_is_allowed() {
 async fn the_ui_sees_every_action() {
     let app = App::new().await.with("gmail", &[]).await;
     let page = app.ui("actions/list", json!({})).await.unwrap();
-    assert_eq!(page["total"], 15 + 3 + 3 + 7);
+    assert_eq!(page["total"], 12 + 3 + 3 + 7);
     let input = json!({"namespace": "docs", "name": "delete"});
     assert_eq!(
         app.ui("actions/get", input).await.unwrap()["name"],
@@ -493,26 +493,6 @@ async fn every_document_action_keeps_to_its_namespace_and_scope() {
         assert_eq!(exec("get", json!({"name": "absent"})).await, Value::Null);
         assert_eq!(
             exec("set", json!({"name": "d", "contents": {"title": "two"}})).await["contents"],
-            json!({"title": "two"})
-        );
-        assert_eq!(
-            exec("get_field", json!({"name": "d", "path": "title"})).await,
-            "two"
-        );
-        assert_eq!(
-            exec("get_field", json!({"name": "d", "path": "absent"})).await,
-            Value::Null
-        );
-        assert_eq!(
-            exec(
-                "set_field",
-                json!({"name": "d", "path": "/tags", "value": [1]})
-            )
-            .await["contents"]["tags"],
-            json!([1])
-        );
-        assert_eq!(
-            exec("remove_field", json!({"name": "d", "path": "tags"})).await["contents"],
             json!({"title": "two"})
         );
         assert_eq!(

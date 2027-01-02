@@ -115,7 +115,8 @@ export function AddModel({ settings, taken, onChange, attempt }: AddProps) {
     added.some((model) => JSON.stringify(model.source) === JSON.stringify(source));
 
   async function add(name: string, size: number, source: CustomModel["source"]) {
-    if (isAdded({ source })) return;
+    // Its file may have been gone and be back now, so look again.
+    if (isAdded({ source })) return onChange({});
     const id = idFor(name, taken.items.map(({ id }) => id));
     await onChange({ llm: { custom_models: [...added, { id, name, size, source }] } });
   }

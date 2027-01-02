@@ -71,8 +71,8 @@ const DOCUMENT_COLUMNS: &str =
 /// Local libSQL-backed [`DocManager`].
 ///
 /// Statements run on one connection behind an async mutex, so every method is
-/// atomic with respect to the others. Read-modify-write methods (`set_field`,
-/// `merge_upsert`, ...) also run inside an immediate transaction, which keeps
+/// atomic with respect to the others. Read-modify-write methods (`set_contents`,
+/// `merge_upsert`) also run inside an immediate transaction, which keeps
 /// them atomic against other processes using the same file.
 pub struct LocalDocManager {
     conn: Mutex<Connection>,
@@ -334,50 +334,6 @@ impl DocManager for LocalDocManager {
         self.modify(namespace, scope, name, |document| {
             document.contents = contents;
             Ok(true)
-        })
-        .await
-    }
-
-    async fn get_field(
-        &self,
-        namespace: &str,
-        scope: Scope,
-        name: &str,
-        field: &str,
-    ) -> Result<Option<Value>> {
-        let segments = path::parse(field)?;
-        let Some(document) = self.get(namespace, scope, name).await? else {
-            return Err(Error::NotFound(key(resolve(namespace, scope)?, name)));
-        };
-        Ok(path::get(&document.contents, &segments).cloned())
-    }
-
-    async fn set_field(
-        &self,
-        namespace: &str,
-        scope: Scope,
-        name: &str,
-        field: &str,
-        value: Value,
-    ) -> Result<Document> {
-        let segments = path::parse(field)?;
-        self.modify(namespace, scope, name, |document| {
-            path::set(&mut document.contents, &segments, value, field)?;
-            Ok(true)
-        })
-        .await
-    }
-
-    async fn remove_field(
-        &self,
-        namespace: &str,
-        scope: Scope,
-        name: &str,
-        field: &str,
-    ) -> Result<Document> {
-        let segments = path::parse(field)?;
-        self.modify(namespace, scope, name, |document| {
-            path::remove(&mut document.contents, &segments, field)
         })
         .await
     }
