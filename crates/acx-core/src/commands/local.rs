@@ -9,13 +9,14 @@ use serde::Deserialize;
 use serde_json::{json, Map, Value};
 
 use super::prompts::{self, Asked, Question};
-use super::reply::Earlier;
+use super::reply::{result_of, Earlier, BRIEF};
 use super::words::meaningful;
 use super::{ground, Answer, CommandManager, Proposal};
+use crate::llm::cut;
 use crate::schema::{compile, validate_with};
 use crate::{
     Action, ActionManager, ActionQuery, AllowedActions, Error, HistoryManager, HistoryUpdate,
-    LLMManager, MatchWords, PluginManager, Result,
+    HistoryEntry, LLMManager, MatchWords, PluginManager, Result,
 };
 
 /// How many of the actions found the model picks from.
@@ -209,7 +210,35 @@ impl LocalCommandManager {
         Err(problem.expect("the last answer was wrong"))
     }
 
-    async fn find(&self, asked: Asked<'_>) -> Result<Found> {
+    /// What was replied to, with as much of its result as the model has room for: for an
+    /// answer in words almost all of its context, and for the parameters of an action, which
+    /// rarely need it, a quarter, as reading takes time.
+    async fn in_full(&self, request: &str, entry: &HistoryEntry, for_answer: bool) -> Result<Earlier> {
+        let Some(result) = result_of(entry) else {
+            return Ok(Earlier::new(entry, None));
+        };
+        let context = self.llm.models().await?.context_size.unwrap_or(4096);
+        let tokens = if for_answer {
+            // The rest of the prompt has some 300 tokens beside these texts, which have at
+            // most one for two bytes.
+            let others = request.len() + Earlier::new(entry, None).text.len();
+            let used = prompts::MAX_ANSWER + 400 + (others / 2) as u32;
+            context.saturating_sub(used).max(context / 8)
+        } else {
+            context / 4
+        };
+        Ok(Earlier::new(entry, Some(self.llm.start_of(&result, tokens).await?)))
+    }
+
+    async fn find(&self, request: &str, reply_to: Option<&HistoryEntry>) -> Result<Found> {
+        let brief = reply_to.map(|entry| {
+            let result = result_of(entry).map(|text| cut(&text, BRIEF));
+            Earlier::new(entry, result)
+        });
+        let asked = Asked {
+            request,
+            earlier: brief.as_ref(),
+        };
         let allowed = self.plugins.assistant().await?.allowed_actions;
         let mut texts: Vec<String> = self.ask(prompts::queries(asked)).await?;
         texts.insert(0, asked.request.to_owned());
@@ -228,7 +257,19 @@ impl LocalCommandManager {
             candidates.iter().map(id).collect::<Vec<_>>()
         );
         let today = || self.today.unwrap_or_else(|| Local::now().date_naive());
-        match self.choose(asked, candidates).await? {
+        let choice = self.choose(asked, candidates).await?;
+        let full = match (&choice, reply_to) {
+            (Choice::Nothing, _) | (_, None) => None,
+            (choice, Some(entry)) => {
+                let for_answer = matches!(choice, Choice::Answer);
+                Some(self.in_full(request, entry, for_answer).await?)
+            }
+        };
+        let asked = Asked {
+            request,
+            earlier: full.as_ref(),
+        };
+        match choice {
             Choice::Action(action) => {
                 self.fill(asked, action, today()).await.map(Found::Proposal)
             }
@@ -264,16 +305,12 @@ impl CommandManager for LocalCommandManager {
             Some(id) => {
                 let entry = self.history.get(id).await?;
                 let missing = || Error::NotFound(format!("history entry {id}"));
-                Some(Earlier::new(entry.ok_or_else(missing)?))
+                Some(entry.ok_or_else(missing)?)
             }
             None => None,
         };
         let entry = self.history.create(request, reply_to).await?.id;
-        let asked = Asked {
-            request,
-            earlier: earlier.as_ref(),
-        };
-        let found = self.find(asked).await;
+        let found = self.find(request, earlier.as_ref()).await;
         let update = match &found {
             Ok(Found::Proposal(proposal)) => HistoryUpdate::Proposed {
                 plugin: proposal.action.namespace.clone(),

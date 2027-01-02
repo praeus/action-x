@@ -107,6 +107,8 @@ pub struct LlmModels {
     pub problem: Option<String>,
     /// Whether models can run on a graphics card in this build of the app.
     pub graphics_card: bool,
+    /// The context window of the model that is loaded, in tokens: prompt and answer together.
+    pub context_size: Option<u32>,
 }
 
 /// A GGUF file that can be added to the settings as a
@@ -138,6 +140,13 @@ pub trait LLMManager: Send + Sync {
     /// model is ready wait for it. Requests run one at a time, in order.
     async fn prompt_stream(&self, prompt: &str, options: GenerateOptions) -> Result<TokenStream>;
 
+    /// As much of the start of `text` as has so many tokens, and all of it if it has fewer.
+    /// A text that is cut ends with " …". Waits for the model if it is not ready.
+    async fn start_of(&self, text: &str, tokens: u32) -> Result<String> {
+        // Few texts have so many tokens that this is too much.
+        Ok(cut(text, tokens as usize * 2))
+    }
+
     /// The models that can be chosen in the settings.
     async fn models(&self) -> Result<LlmModels> {
         Ok(LlmModels::default())
@@ -163,6 +172,14 @@ pub trait LLMManager: Send + Sync {
             out.push_str(&piece?);
         }
         Ok(out)
+    }
+}
+
+/// The text, and if it has more bytes than this, its start and " …".
+pub fn cut(text: &str, bytes: usize) -> String {
+    match text.len() > bytes {
+        true => format!("{} …", &text[..text.floor_char_boundary(bytes)]),
+        false => text.to_owned(),
     }
 }
 

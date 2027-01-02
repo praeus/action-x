@@ -66,8 +66,8 @@ pub const ANSWER: &str = "answer";
 /// instead.
 pub fn choice(asked: Asked, actions: &[Action]) -> Question {
     let system = "You pick the action that does what the user asks. Reply with its number only. \
-        If no action does it, reply with answer if words are all that the user wants, and you \
-        can give them yourself, or else with none.";
+        If no action does it, reply with answer if you can give the user what they want by \
+        just writing it, or with none if something has to be done or looked up.";
     let mut user = String::from("Actions:\n");
     for (n, action) in actions.iter().enumerate() {
         let spec = &action.spec;
@@ -79,8 +79,9 @@ pub fn choice(asked: Asked, actions: &[Action]) -> Question {
         user.push('\n');
     }
     user += &format!(
-        "{ANSWER}. No action is needed: a question, a text to write or small talk\n\
-        none. It needs an action or information that is not here\n\n{}",
+        "{ANSWER}. Write a reply: to a question whose answer you know or can see here, to a \
+        request to explain, translate, summarize or make up something, or to small talk\n\
+        none. No action fits, and writing a reply does not do it\n\n{}",
         asked.text()
     );
     let numbers = (1..=actions.len()).map(|n| n.to_string());
@@ -91,17 +92,20 @@ pub fn choice(asked: Asked, actions: &[Action]) -> Question {
     (user, options)
 }
 
+/// The most tokens that an answer in words has.
+pub const MAX_ANSWER: u32 = 700;
+
 /// Asks for an answer in words, which nothing holds to a form.
 pub fn answer(asked: Asked, today: NaiveDate) -> Question {
     let system = format!(
         "You answer the user in plain text without Markdown, in the language of the request \
         and in a few sentences, unless it asks for more. {}\n\
-        You only know what you have learned and what is written here. You cannot look anything \
-        up or do anything, so never say that you did. If you do not know something, say so. \
+        Use your general knowledge, and what is written here. You cannot look anything up or \
+        do anything, so never say that you did. If you do not know something, say so. \
         If an earlier result ends with \"…\", you see only its start: say that too.",
         days(today)
     );
-    let options = GenerateOptions::deterministic().system(system).max_tokens(700);
+    let options = GenerateOptions::deterministic().system(system).max_tokens(MAX_ANSWER);
     (asked.text(), options)
 }
 

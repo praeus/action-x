@@ -6,7 +6,7 @@ use llama_cpp_2::{list_llama_ggml_backend_devices, LlamaBackendDeviceType};
 use super::local::llm_err;
 use crate::Result;
 
-/// Graphics memory needed beside the model file, for the context and for working
+/// Graphics memory needed beside the model file, for a context of 4096 tokens and for working
 /// memory: about 1 GB with Qwen3.5 4B and 0.4 GB with 9B, plus some to spare.
 const BESIDE_MODEL: u64 = 1_200_000_000;
 
@@ -39,6 +39,11 @@ impl GraphicsCard {
     /// Whether a model of so many bytes fits in what is free.
     pub fn has_room_for(&self, model: u64) -> bool {
         self.free >= model + BESIDE_MODEL
+    }
+
+    /// What is left after loading a model of so many bytes, for a larger context.
+    pub fn spare(&self, model: u64) -> u64 {
+        self.free.saturating_sub(model + BESIDE_MODEL)
     }
 }
 
@@ -79,5 +84,7 @@ mod tests {
         let card = GraphicsCard { index: 0, name: "card".into(), free: 7_000_000_000 };
         assert!(card.has_room_for(5_700_000_000));
         assert!(!card.has_room_for(6_900_000_000));
+        assert_eq!(card.spare(5_700_000_000), 100_000_000);
+        assert_eq!(card.spare(6_900_000_000), 0);
     }
 }

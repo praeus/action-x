@@ -369,3 +369,27 @@ async fn a_reply_brings_only_the_entry_it_is_to() {
     assert!(matches!(error, Error::NotFound(_)), "{error}");
     assert_eq!(history2.list(&Default::default()).await.unwrap().total, 2);
 }
+
+#[tokio::test]
+async fn more_of_a_long_result_is_used_where_it_matters() {
+    let (commands, llm, history) = with_history(&["gmail/*"], &[]).await;
+    let page = history.create("open the page", None).await.unwrap().id;
+    let result = json!("word ".repeat(10_000));
+    history.update(page, acx_core::HistoryUpdate::Done { result }).await.unwrap();
+    let mut words = Vec::new();
+    for (choice, last) in [
+        ("answer", "Words.".to_owned()),
+        ("1", json!({"input": {"to": "that", "body": "that"}}).to_string()),
+    ] {
+        llm.answers.lock().unwrap().extend([queries().to_string(), choice.into(), last].map(Ok));
+        commands.propose("Email or summarize that", Some(page)).await.unwrap();
+        let asked: Vec<_> = llm.asked.lock().unwrap().drain(..).collect();
+        words.push(asked.iter().map(|(p, _)| p.matches("word ").count()).collect::<Vec<_>>());
+        assert!(asked[2].0.contains(" …"));
+    }
+    // 1500 bytes to find the action. Then almost all of the context, here of 4096 tokens with
+    // two bytes each, or a quarter of it.
+    assert_eq!((&words[0][..2], &words[1][..2]), (&[300, 300][..], &[300, 300][..]));
+    assert!((1000..1300).contains(&words[0][2]), "{words:?}");
+    assert!((400..420).contains(&words[1][2]), "{words:?}");
+}

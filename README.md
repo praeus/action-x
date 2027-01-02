@@ -138,7 +138,7 @@ either.
 |---|---|---|
 | `llm.model` | `auto` | `qwen3.5-2b`, `qwen3.5-4b`, `qwen3.5-9b` (not on Android), or the `id` of a custom model |
 | `llm.custom_models` | none | `{id, name, source, size}`, with a `source` of `{"url": …}` or `{"file": …}` |
-| `llm.context_size` | 4096 | tokens of a prompt and its answer together |
+| `llm.context_size` | by model | tokens of a prompt and its answer together: see LLMManager |
 | `llm.threads` | half of the processor's, 8 at most | |
 | `llm.gpu_layers` | all, if they fit | only for builds with `vulkan` |
 | `transcription.language` | `auto` | `en`, `zh`, `ja`, `ko` or `yue` |
@@ -465,6 +465,11 @@ does not run on the card, the app uses the other. The first start on a card can 
 minute longer, while its driver compiles shaders. `LlmConfig` can set the model and the
 number of layers on the card instead.
 
+The context window holds a prompt and its answer, and larger models get a larger one: 4096
+tokens under 2 GB and on Android, 8192 under 5 GB and for any larger model on the processor,
+and 16,384 above that on the graphics card, or as much of it as the card's free memory allows.
+`models()` says how large it is. `start_of(text, tokens)` cuts a text to so many tokens.
+
 When the settings ask for another model, the current request is finished first, and later
 ones wait for the new model. If that one cannot be downloaded or loaded, the one before is
 loaded again, and `models()` says why under `problem`. `download()` then tries once more.
@@ -508,8 +513,10 @@ HistoryManager, which `propose` returns. Both record there what came of it.
    and required ones count as missing.
 
 A request stands on its own, unless it is a reply to a history entry. Then the model also
-sees that entry: its request, action and input, and the first 1,500 characters of its
-result. It does not see what that entry was a reply to. The earlier action is always among
+sees that entry: its request, action and input, and its result. While it looks for an
+action that is the first 1,500 bytes of the result. To write an answer it is as much as the
+context window holds, some 12,000 characters of English in 4096 tokens and 60,000 in 16,384,
+and to fill in parameters a quarter of the window. It does not see what that entry was a reply to. The earlier action is always among
 those it picks from, and values may come from the earlier entry. A result can be text that
 somebody else wrote, so `from_result` names the parameters with words that are not from the
 user. Show those to the user before running even a `read_only` action.

@@ -163,7 +163,7 @@ export interface Settings {
     /** `auto`, or the id of a model. */
     model: string;
     custom_models: CustomModel[];
-    context_size: number;
+    context_size: number | null;
     threads: number | null;
     gpu_layers: number | null;
   };
@@ -198,6 +198,8 @@ export interface LlmModels {
   problem: string | null;
   /** Whether this build can use a graphics card. */
   graphics_card: boolean;
+  /** In tokens, once the model is loaded. */
+  context_size: number | null;
 }
 
 export const llmModels = () => invoke<LlmModels>("llm_models");

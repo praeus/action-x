@@ -32,7 +32,7 @@ use tokio_stream::wrappers::ReceiverStream;
 
 use super::device::{self, GraphicsCard};
 use super::grammar;
-use super::{hugging_face, FoundModel, GenerateOptions, LLMManager, LlmModels, ModelInfo, TokenStream};
+use super::{cut, hugging_face, FoundModel, GenerateOptions, LLMManager, LlmModels, ModelInfo, TokenStream};
 use crate::models::{check_downloaded, wait_ready, Consent, Partial, NOT_DOWNLOADED};
 use crate::settings::{LlmSettings, ModelSource, Settings};
 use crate::{Error, ModelFile, ModelStatus, Result};
@@ -49,8 +49,8 @@ pub struct LlmConfig {
     /// [`default_model`](Self::default_model).
     pub model: Option<ModelFile>,
     /// Context window in tokens (prompt + response). Capped at what the model
-    /// was trained for.
-    pub context_size: u32,
+    /// was trained for. `None` gives larger models a larger one: see [`context_sizes`].
+    pub context_size: Option<u32>,
     /// CPU threads; `None` uses half the logical CPUs (1 to 8). Using every
     /// logical CPU makes llama.cpp's spinning thread pool fight the rest of
     /// the system: on an 8-thread laptop that was 100x slower than 4 threads.
@@ -134,7 +134,7 @@ impl LlmConfig {
         Self {
             model_dir: model_dir.into(),
             model: None,
-            context_size: 4096,
+            context_size: None,
             threads: None,
             gpu_layers: None,
             ask_before_download: cfg!(target_os = "android"),
@@ -152,8 +152,14 @@ impl LlmConfig {
 
 struct Request {
     prompt: String,
-    options: GenerateOptions,
+    work: Work,
     out: mpsc::Sender<Result<String>>,
+}
+
+enum Work {
+    Generate(GenerateOptions),
+    /// Give back as much of the start of the prompt as has so many tokens.
+    Cut(u32),
 }
 
 impl Request {
@@ -177,6 +183,8 @@ struct InUse {
     id: Option<String>,
     /// Why the chosen one is not.
     problem: Option<String>,
+    /// Once it is loaded.
+    context_size: Option<u32>,
 }
 
 impl LocalLLMManager {
@@ -209,6 +217,17 @@ impl LocalLLMManager {
         Self { requests, status, in_use, consent, config, settings }
     }
 
+    async fn request(&self, prompt: &str, work: Work) -> Result<mpsc::Receiver<Result<String>>> {
+        check_downloaded(&self.status.borrow())?;
+        let (out, rx) = mpsc::channel(64);
+        let prompt = prompt.to_owned();
+        self.requests
+            .send(Request { prompt, work, out })
+            .await
+            .map_err(|_| Error::ServiceStopped(SERVICE))?;
+        Ok(rx)
+    }
+
     fn settings(&self) -> LlmSettings {
         self.settings.as_ref().map(|s| s.borrow().llm.clone()).unwrap_or_default()
     }
@@ -230,21 +249,17 @@ impl LLMManager for LocalLLMManager {
     }
 
     async fn prompt_stream(&self, prompt: &str, options: GenerateOptions) -> Result<TokenStream> {
-        check_downloaded(&self.status.borrow())?;
-        let (out, rx) = mpsc::channel(64);
-        self.requests
-            .send(Request {
-                prompt: prompt.to_owned(),
-                options,
-                out,
-            })
-            .await
-            .map_err(|_| Error::ServiceStopped(SERVICE))?;
-        Ok(Box::pin(ReceiverStream::new(rx)))
+        let answer = self.request(prompt, Work::Generate(options)).await?;
+        Ok(Box::pin(ReceiverStream::new(answer)))
+    }
+
+    async fn start_of(&self, text: &str, tokens: u32) -> Result<String> {
+        let mut answer = self.request(text, Work::Cut(tokens)).await?;
+        answer.recv().await.unwrap_or(Err(Error::ServiceStopped(SERVICE)))
     }
 
     async fn models(&self) -> Result<LlmModels> {
-        let InUse { id, problem } = self.in_use.borrow().clone();
+        let InUse { id, problem, context_size } = self.in_use.borrow().clone();
         let items = choices(&self.settings()).into_iter().map(|choice| ModelInfo {
             downloaded: choice.source.path(&self.config.model_dir).exists(),
             id: choice.id,
@@ -257,6 +272,7 @@ impl LLMManager for LocalLLMManager {
             active: id,
             problem,
             graphics_card: cfg!(feature = "vulkan"),
+            context_size,
         })
     }
 
@@ -378,7 +394,7 @@ impl Plan {
             source: Some(Source::Download(file)),
         });
         if let Some(settings) = settings {
-            config.context_size = settings.context_size;
+            config.context_size = settings.context_size.or(config.context_size);
             config.threads = settings.threads.map(|n| n as i32).or(config.threads);
             config.gpu_layers = settings.gpu_layers.or(config.gpu_layers);
             if model.is_none() && settings.model != LlmSettings::AUTO_MODEL {
@@ -484,7 +500,8 @@ impl Tidy {
 
 /// How an attempt to open a model ended.
 enum Opened {
-    Model(LlamaModel),
+    /// With the size of its context.
+    Model(LlamaModel, u32),
     /// The user wants something else by now.
     Outdated,
     /// Nobody is there to use it.
@@ -536,8 +553,9 @@ impl Task {
             let mut loaded = None;
             for attempt in std::iter::once(plan.clone()).chain(back) {
                 match self.open(&attempt, &plan, &mut requests).await {
-                    Ok(Opened::Model(model)) => {
-                        loaded = Some((model, attempt));
+                    Ok(Opened::Model(model, context_size)) => {
+                        self.in_use.send_modify(|in_use| in_use.context_size = Some(context_size));
+                        loaded = Some((model, context_size, attempt));
                         break;
                     }
                     Ok(Opened::Outdated) => {
@@ -554,7 +572,7 @@ impl Task {
             }
             let again = self.consent.try_again();
             let goes_on = match loaded {
-                Some((model, attempt)) => {
+                Some((model, context_size, attempt)) => {
                     worked = Some(attempt.clone());
                     if let Some(tidy) = &mut tidy {
                         tidy.used(&attempt);
@@ -567,7 +585,9 @@ impl Task {
                         }
                     };
                     self.status.send_replace(ModelStatus::Ready);
-                    self.serve(model, attempt.config, &plan, again, tidy, &mut requests).await
+                    let context_size = Some(context_size);
+                    let config = LlmConfig { context_size, ..attempt.config };
+                    self.serve(model, config, &plan, again, tidy, &mut requests).await
                 }
                 None => {
                     let error = problem.unwrap_or_default();
@@ -724,7 +744,8 @@ impl Task {
         }
         self.status.send_replace(ModelStatus::Loading);
         let (config, path) = (config.clone(), source.path(&config.model_dir));
-        blocking(move || load(&config, &path, card_only)).await?.map(Opened::Model)
+        let loaded = blocking(move || load(&config, &path, card_only)).await?;
+        loaded.map(|(model, context_size)| Opened::Model(model, context_size))
     }
 }
 
@@ -751,7 +772,38 @@ async fn blocking<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) 
     tokio::task::spawn_blocking(work).await.map_err(llm_err)
 }
 
-fn load(config: &LlmConfig, path: &Path, card_only: bool) -> Result<LlamaModel> {
+/// The context window of a model of less than 2 GB, and the smallest one that is picked.
+const SMALL_CONTEXT: u32 = 4096;
+
+/// The context windows to try for a model of so many bytes, the largest first. It grows with
+/// the model, as larger ones make more of a long text. `spare` is what is left on the graphics
+/// card beside the model and a small context, of which each token takes `per_token`.
+/// On the processor reading is slow, so a context over 8192 would hardly be used; and phones
+/// have no memory for more than the small one.
+fn context_sizes(model: u64, spare: Option<u64>, per_token: u64) -> Vec<u32> {
+    let largest = match model {
+        _ if cfg!(target_os = "android") => SMALL_CONTEXT,
+        ..2_000_000_000 => SMALL_CONTEXT,
+        2_000_000_000..5_000_000_000 => 8192,
+        _ if spare.is_none() => 8192,
+        _ => 16_384,
+    };
+    let fits = |size: &u32| {
+        let more = u64::from(size - SMALL_CONTEXT) * per_token;
+        spare.is_none_or(|spare| more <= spare)
+    };
+    [16_384, 8192, SMALL_CONTEXT].into_iter().filter(|size| *size <= largest).filter(fits).collect()
+}
+
+/// The most bytes that a token can take in the context: a key and a value of 16-bit numbers in
+/// each layer. Models such as Qwen3.5 keep them in some layers only.
+fn bytes_per_token(model: &LlamaModel) -> u64 {
+    let width = model.n_embd().max(0) as u64 / u64::from(model.n_head().max(1));
+    u64::from(model.n_layer()) * u64::from(model.n_head_kv()) * width * 2 * 2
+}
+
+/// Returns the model and the size of its context.
+fn load(config: &LlmConfig, path: &Path, card_only: bool) -> Result<(LlamaModel, u32)> {
     backend();
     let size = std::fs::metadata(path)?.len();
     let card = GraphicsCard::find().filter(|card| match config.gpu_layers {
@@ -768,12 +820,35 @@ fn load(config: &LlmConfig, path: &Path, card_only: bool) -> Result<LlamaModel> 
         let model = LlamaModel::load_from_file(backend(), path, &params)
             .map_err(|e| Error::Llm(format!("loading {}: {e}", path.display())))?;
         // This needs memory as well.
-        let mut context = new_context(&model, config)?;
-        if card.is_some() {
-            warm_up(&mut context)?;
+        let sizes = match config.context_size {
+            Some(size) => vec![size],
+            None => {
+                let spare = card.map(|card| card.spare(size));
+                context_sizes(size, spare, bytes_per_token(&model))
+            }
+        };
+        let mut problem = Error::Llm("there is no memory for the context".into());
+        for size in sizes {
+            let config = LlmConfig { context_size: Some(size), ..config.clone() };
+            let context = new_context(&model, &config).and_then(|mut context| {
+                if card.is_some() {
+                    warm_up(&mut context)?;
+                }
+                Ok(())
+            });
+            match context {
+                Ok(()) => {
+                    let size = context_size(&model, &config);
+                    tracing::info!("the context holds {size} tokens");
+                    return Ok((model, size));
+                }
+                Err(e) => {
+                    tracing::warn!("no context of {size} tokens: {e}");
+                    problem = e;
+                }
+            }
         }
-        drop(context);
-        Ok(model)
+        Err(problem)
     };
     match load_on(card.as_ref()) {
         // Another program may have taken the memory.
@@ -820,7 +895,7 @@ fn warm_up(ctx: &mut LlamaContext) -> Result<()> {
 }
 
 fn context_size(model: &LlamaModel, config: &LlmConfig) -> u32 {
-    config.context_size.min(model.n_ctx_train()).max(64)
+    config.context_size.unwrap_or(SMALL_CONTEXT).min(model.n_ctx_train()).max(64)
 }
 
 /// Run requests until no more can come.
@@ -971,11 +1046,14 @@ fn generate<'m>(
     context: &mut Option<LlamaContext<'m>>,
     request: Request,
 ) -> Result<()> {
-    let Request {
-        prompt,
-        options,
-        out,
-    } = request;
+    let Request { prompt, work, out } = request;
+    let options = match work {
+        Work::Generate(options) => options,
+        Work::Cut(tokens) => {
+            let _ = out.blocking_send(Ok(start_of(model, &prompt, tokens)));
+            return Ok(());
+        }
+    };
     let text = format_prompt(model, &prompt, &options)?;
     let vocab = model.vocab();
     let tokens = vocab.tokenize(text.as_bytes(), true, true);
@@ -1046,6 +1124,18 @@ fn generate<'m>(
         )));
     }
     Ok(())
+}
+
+/// See [`LLMManager::start_of`].
+fn start_of(model: &LlamaModel, text: &str, tokens: u32) -> String {
+    let vocab = model.vocab();
+    // As `generate` reads a prompt.
+    let all = vocab.tokenize(text.as_bytes(), false, true);
+    let Some(kept) = all.get(..tokens as usize).filter(|kept| kept.len() < all.len()) else {
+        return text.to_owned();
+    };
+    let bytes = kept.iter().map(|token| vocab.token_to_piece(*token, true, None).len()).sum();
+    cut(text, bytes)
 }
 
 /// Tokens can end in the middle of a UTF-8 character; hold the partial bytes

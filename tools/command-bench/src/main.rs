@@ -2,14 +2,15 @@
 //! fill) and reports how often a model gets each step right, and how long it takes.
 //! No action is run.
 //!
-//! `cargo run --release -- <model.gguf>... [--new | --check | --reply | --answer] [--old] [--old-search] [--app] [--gpu-layers N] [--threads N] [--limit N]`
+//! `cargo run --release -- <model.gguf>... [--new | --check | --reply | --answer | --long] [--old] [--old-search] [--app] [--gpu-layers N] [--threads N] [--limit N]`
 //!
 //! `--new` uses the requests that the program was not tuned to. `--check` uses those that
 //! try the check of values against the request, `ground.rs`: half leave out something
 //! required, and in the others a good value may use other words than the request.
 //! With `--app` the results also say what the model answered before that check.
 //! `--reply` uses replies to an earlier request, and needs `--app`. So does `--answer`, for
-//! requests that the model should answer itself, and others that look like those.
+//! requests that the model should answer itself, and others that look like those; and
+//! `--long`, for replies to a long text, whose answers are for you to judge.
 //! `--old` leaves out what
 //! the first round did not have: the other search, the check of values against the
 //! request, and the dates of the coming days. `--old-search` leaves out only the search.
@@ -85,6 +86,9 @@ struct Earlier {
     /// Null if it was not run.
     #[serde(default)]
     result: Value,
+    /// A file of the repository whose text is the result.
+    #[serde(default)]
+    result_file: Option<PathBuf>,
     /// What the model answered, if there is no action.
     #[serde(default)]
     answer: Option<String>,
@@ -103,8 +107,11 @@ async fn add_earlier(history: &dyn HistoryManager, earlier: &Earlier) -> i64 {
     };
     let (plugin, action, input) = (plugin.to_owned(), action.to_owned(), earlier.input.clone());
     history.update(id, HistoryUpdate::Proposed { plugin, action, input }).await.unwrap();
-    if !earlier.result.is_null() {
-        let result = earlier.result.clone();
+    let result = match &earlier.result_file {
+        Some(file) => std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").join(file)).unwrap().into(),
+        None => earlier.result.clone(),
+    };
+    if !result.is_null() {
         history.update(id, HistoryUpdate::Done { result }).await.unwrap();
     }
     id
@@ -327,6 +334,14 @@ impl LLMManager for Recorder {
         self.llm.wait_ready().await
     }
 
+    async fn models(&self) -> acx_core::Result<acx_core::LlmModels> {
+        self.llm.models().await
+    }
+
+    async fn start_of(&self, text: &str, tokens: u32) -> acx_core::Result<String> {
+        self.llm.start_of(text, tokens).await
+    }
+
     async fn prompt_stream(&self, prompt: &str, options: GenerateOptions) -> acx_core::Result<TokenStream> {
         self.llm.prompt_stream(prompt, options).await
     }
@@ -346,6 +361,7 @@ async fn run_app(path: &Path, cases: &[Case], actions: Arc<dyn ActionManager>, p
     config.gpu_layers = Some(gpu_layers);
     let llm = Arc::new(Recorder { llm: LocalLLMManager::start(config), answers: Mutex::default() });
     llm.wait_ready().await.expect("the model loads");
+    let context = llm.models().await.unwrap().context_size;
     let today = chrono::NaiveDate::from_ymd_opt(2026, 12, 28).unwrap();
     let history = Arc::new(LocalHistoryManager::open_in_memory().await.unwrap());
     let commands = LocalCommandManager::new(actions, plugins, llm.clone(), history.clone()).with_today(today);
@@ -419,7 +435,7 @@ async fn run_app(path: &Path, cases: &[Case], actions: Arc<dyn ActionManager>, p
         "all right, start to end": share(right), "all right without the check": share(unchecked_right), "picked no action, when none fits": share(none),
         "answered, when it should": share(answered), "said none, when it takes another action": share(declined),
         "answered instead of acting": talked,
-        "noticed a missing value": share(missing), "errors": errors,
+        "noticed a missing value": share(missing), "errors": errors, "context size": context,
         "seconds": { "median": percentile(times.clone(), 0.5), "p90": percentile(times.clone(), 0.9), "most": percentile(times, 1.0) },
         "outcomes": outcomes,
     })
@@ -485,6 +501,7 @@ async fn main() {
             "--check" => set = "check",
             "--reply" => set = "reply",
             "--answer" => set = "answer",
+            "--long" => set = "long",
             "--old" => old = true,
             "--app" => app = true,
             "--old-search" => old_search = true,
@@ -494,13 +511,14 @@ async fn main() {
         }
     }
     assert!(!models.is_empty(), "name one or more GGUF files");
-    assert!(app || !matches!(set, "reply" | "answer"), "--{set} needs --app");
+    assert!(app || !matches!(set, "reply" | "answer" | "long"), "--{set} needs --app");
 
     let cases: Vec<Case> = serde_json::from_str(match set {
         "new" => include_str!("../requests-new.json"),
         "check" => include_str!("../requests-check.json"),
         "reply" => include_str!("../requests-reply.json"),
         "answer" => include_str!("../requests-answer.json"),
+        "long" => include_str!("../requests-long.json"),
         _ => include_str!("../requests.json"),
     })
     .unwrap();

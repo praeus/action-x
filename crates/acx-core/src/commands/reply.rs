@@ -3,13 +3,30 @@
 use serde_json::{Map, Value};
 
 use super::words::words;
+use crate::llm::cut;
 use crate::{HistoryEntry, HistoryState};
 
-/// How many characters of the earlier result the model sees. Its context holds some 4000
-/// tokens, and every one of them takes time.
-const MAX_RESULT: usize = 1500;
+/// How many bytes of the earlier result the model sees while it looks for an action. That
+/// is enough to tell what it is, and every one takes time.
+pub const BRIEF: usize = 1500;
 /// The same for the earlier request, and for its input.
 const MAX_REQUEST: usize = 500;
+
+/// All of the result of an entry, or why it failed, as text. Text that the history has cut
+/// ends with " …".
+pub fn result_of(entry: &HistoryEntry) -> Option<String> {
+    let mut text = match (&entry.error, &entry.result) {
+        (Some(error), _) => error.clone(),
+        // The start of a long one is kept as text, and so are results that are text.
+        (None, Some(Value::String(text))) => text.clone(),
+        (None, Some(result)) => result.to_string(),
+        (None, None) => return None,
+    };
+    if entry.result_cut && entry.error.is_none() {
+        text += " …";
+    }
+    Some(text)
+}
 
 /// The entry that the user replied to.
 pub struct Earlier {
@@ -24,36 +41,31 @@ pub struct Earlier {
 }
 
 impl Earlier {
-    pub fn new(entry: HistoryEntry) -> Self {
-        let request = start(&entry.request, MAX_REQUEST);
-        let input = entry.input.map(|input| start(&Value::Object(input).to_string(), MAX_REQUEST));
+    /// `result` is what the model is to see of [`result_of`] the entry.
+    pub fn new(entry: &HistoryEntry, result: Option<String>) -> Self {
+        let request = cut(&entry.request, MAX_REQUEST);
+        let input = entry.input.clone().map(|input| cut(&Value::Object(input).to_string(), MAX_REQUEST));
         let input = input.unwrap_or_default();
-        let result = match (entry.error, entry.result) {
-            (Some(error), _) => Some(("It failed", error)),
-            // The start of a long one is kept as text, and so are results that are text.
-            (None, Some(Value::String(text))) => match entry.state {
-                // It can repeat what an earlier result said, so it is no safer than one.
-                HistoryState::Answered => Some(("Your answer", text)),
-                _ => Some(("Its result", text)),
-            },
-            (None, Some(result)) => Some(("Its result", result.to_string())),
-            (None, None) => None,
+        let what = match (&entry.error, entry.state) {
+            (Some(_), _) => "It failed",
+            // It can repeat what an earlier result said, so it is no safer than one.
+            (None, HistoryState::Answered) => "Your answer",
+            (None, _) => "Its result",
         };
-        let result = result.map(|(what, text)| (what, start(&text, MAX_RESULT)));
-        let action = entry.plugin.zip(entry.action);
+        let action = entry.plugin.clone().zip(entry.action.clone());
 
         let mut text = format!("The earlier request: {request}");
         if let Some((plugin, action)) = &action {
             text += &format!("\nThe action for it: {plugin}/{action} with {input}");
         }
-        if let Some((what, result)) = &result {
+        if let Some(result) = &result {
             text += &format!("\n{what}: {result}");
         }
         Self {
             text,
             action,
             from_user: words(&format!("{request} {input}")),
-            from_result: result.map(|(_, text)| words(&text)).unwrap_or_default(),
+            from_result: result.map(|text| words(&text)).unwrap_or_default(),
         }
     }
 
@@ -88,14 +100,6 @@ impl Earlier {
     }
 }
 
-/// The text, cut off after so many characters.
-fn start(text: &str, length: usize) -> String {
-    match text.char_indices().nth(length) {
-        Some((end, _)) => format!("{} …", &text[..end]),
-        None => text.to_owned(),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use serde_json::json;
@@ -103,7 +107,7 @@ mod tests {
     use super::*;
 
     fn earlier(result: Value) -> Earlier {
-        Earlier::new(HistoryEntry {
+        let entry = HistoryEntry {
             id: 1,
             request: "open the news".into(),
             reply_to: None,
@@ -116,7 +120,8 @@ mod tests {
             error: None,
             created_at: 0,
             updated_at: 0,
-        })
+        };
+        Earlier::new(&entry, result_of(&entry).map(|text| cut(&text, BRIEF)))
     }
 
     fn doubtful(result: Value, request: &str, input: Value) -> Vec<String> {
@@ -128,7 +133,8 @@ mod tests {
         let text = earlier(json!("ä".repeat(5000))).text;
         assert!(text.starts_with("The earlier request: open the news\nThe action for it: http/get"));
         assert!(text.contains(r#"{"url":"https://news.example"}"#));
-        assert_eq!(text.matches('ä').count(), MAX_RESULT);
+        assert_eq!(text.matches('ä').count(), BRIEF / 2);
+        assert!(text.ends_with(" …"));
     }
 
     #[test]

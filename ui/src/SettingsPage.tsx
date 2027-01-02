@@ -134,6 +134,7 @@ export function SettingsPage({ models, onClose }: Props) {
               key={JSON.stringify(settings.llm)}
               llm={settings.llm}
               graphicsCard={llm.graphics_card}
+              contextSize={llm.context_size}
               onSave={(llm) =>
                 attempt(async () => {
                   setSettings(await settingsUpdate({ llm }));
@@ -229,10 +230,12 @@ function ModelState({ models: { llm }, problem, onError }: ModelStateProps) {
 interface AdvancedProps {
   llm: Settings["llm"];
   graphicsCard: boolean;
+  /** What is in use, in tokens. */
+  contextSize: number | null;
   onSave: (llm: NonNullable<SettingsPatch["llm"]>) => void;
 }
 
-function AdvancedSettings({ llm, graphicsCard, onSave }: AdvancedProps) {
+function AdvancedSettings({ llm, graphicsCard, contextSize, onSave }: AdvancedProps) {
   const text = (value: number | null) => (value === null ? "" : String(value));
   const [context, setContext] = useState(text(llm.context_size));
   const [threads, setThreads] = useState(text(llm.threads));
@@ -240,14 +243,21 @@ function AdvancedSettings({ llm, graphicsCard, onSave }: AdvancedProps) {
   // Empty is the default.
   const number = (text: string) => (text === "" ? null : Number(text));
 
-  const field = (name: string, note: string, value: string, set: (text: string) => void, min: number) => (
+  const field = (
+    name: string,
+    note: string,
+    value: string,
+    set: (text: string) => void,
+    min: number,
+    automatic = "Automatic",
+  ) => (
     <label className="field">
       <span className="name">{name}</span>
       <input
         type="number"
         step={1}
         min={min}
-        placeholder="Automatic"
+        placeholder={automatic}
         value={value}
         onChange={(event) => set(event.target.value)}
       />
@@ -264,10 +274,12 @@ function AdvancedSettings({ llm, graphicsCard, onSave }: AdvancedProps) {
     >
       {field(
         "Context size",
-        "Tokens that a request and its answer may have together. More needs more memory.",
+        "Tokens that a request and its answer may have together. With more, a reply can use more of a long result, and the model needs more memory. Automatic gives larger models more.",
         context,
         setContext,
         2048,
+        // Otherwise it is the one that the user has set.
+        llm.context_size === null && contextSize ? `Automatic (${contextSize})` : undefined,
       )}
       {field(
         "Threads",

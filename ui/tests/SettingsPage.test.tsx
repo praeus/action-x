@@ -15,7 +15,7 @@ let replies: Record<string, unknown>;
 beforeEach(() => {
   calls = [];
   settings = {
-    llm: { model: "auto", custom_models: [], context_size: 4096, threads: null, gpu_layers: null },
+    llm: { model: "auto", custom_models: [], context_size: null, threads: null, gpu_layers: null },
     transcription: { language: "auto" },
   };
   const model = { size: 1e9, downloaded: false, custom: false };
@@ -28,6 +28,7 @@ beforeEach(() => {
     active: "used",
     problem: null,
     graphics_card: false,
+    context_size: 16384,
   };
   replies = {};
   mockIPC((name, args) => {
@@ -115,7 +116,8 @@ test("advanced settings are saved together, and empty ones are automatic", async
   await user.click(screen.getByText("LLM Advanced Settings"));
   expect(screen.queryByLabelText(/^Layers/)).toBeNull();
   await user.clear(screen.getByLabelText(/^Threads/));
-  await user.clear(screen.getByLabelText(/^Context size/));
+  const context = screen.getByLabelText(/^Context size/) as HTMLInputElement;
+  expect([context.value, context.placeholder]).toEqual(["", "Automatic (16384)"]);
   await user.type(screen.getByLabelText(/^Context size/), "8192");
   await user.click(screen.getAllByText("Save")[0]!);
   await screen.findByText("Saved.");
@@ -129,7 +131,7 @@ test("layers on the graphics card are there only in builds that use one", async 
   await user.click(screen.getAllByText("Save")[0]!);
   await screen.findByText("Saved.");
   expect(calls).toEqual([
-    update({ llm: { context_size: 4096, threads: null, gpu_layers: 0 } }),
+    update({ llm: { context_size: null, threads: null, gpu_layers: 0 } }),
   ]);
 });
 
