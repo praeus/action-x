@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use acx_core::plugins::{assistant_settings, builtin, load_listed, PluginFolders};
 use acx_core::{
-    ActionManager, AssistantSettings, DocManager, Error, ExecContext, LocalActionManager, LocalDocManager,
+    ActionManager, AssistantSettings, DocManager, Error, ExecContext, LocalActionManager, LocalDocManager, LocalHistoryManager,
     LocalManager, LocalPluginManager, Manager, ManagerConfig, Plugin, PluginConfig, PluginManager,
     PluginSettings, Result, Scope,
 };
@@ -123,7 +123,8 @@ impl App {
             logs: dir.path().join("logs"),
         };
         let plugins = LocalPluginManager::with_folders(actions.clone(), folders.clone());
-        let builtin = builtin(docs.clone(), actions.clone());
+        let history = Arc::new(LocalHistoryManager::open_in_memory().await.unwrap());
+        let builtin = builtin(docs.clone(), actions.clone(), history);
         load_listed(&plugins, &folders.plugins, builtin, Vec::new())
             .await
             .unwrap();
@@ -511,7 +512,7 @@ async fn broken_folders_are_refused() {
         let error = load().await.unwrap_err().to_string();
         assert!(error.contains(file), "{error}");
     }
-    assert_eq!(app.plugins.list().await.unwrap(), ["actions", "docs"]);
+    assert_eq!(app.plugins.list().await.unwrap(), ["actions", "docs", "history"]);
 
     write_probe(&folder, "probe", &["count"]);
     load().await.unwrap();
@@ -672,7 +673,7 @@ async fn a_plugin_cannot_pose_as_one_compiled_into_the_app() {
         .await
         .unwrap();
     let plugins = manager.plugins();
-    assert_eq!(plugins.list().await.unwrap(), ["actions", "docs"]);
+    assert_eq!(plugins.list().await.unwrap(), ["actions", "docs", "history"]);
 
     let source = dir.path().join("source");
     for name in ["vault", "Vault"] {

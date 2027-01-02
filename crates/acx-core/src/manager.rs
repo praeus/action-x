@@ -11,6 +11,7 @@ use crate::actions::{ActionManager, LocalActionManager};
 use crate::commands::{CommandManager, LocalCommandManager};
 use crate::config::Folders;
 use crate::docs::{DocManager, LocalDocManager};
+use crate::history::{HistoryManager, LocalHistoryManager};
 use crate::llm::{LLMManager, UnavailableLLM};
 use crate::plugins::{
     assistant_settings, builtin, load_listed, LocalPluginManager, Plugin, PluginFolders, PluginManager,
@@ -77,6 +78,7 @@ pub struct LocalManager {
     llm: Arc<dyn LLMManager>,
     transcription: Arc<dyn TranscriptionManager>,
     commands: Arc<dyn CommandManager>,
+    history: Arc<dyn HistoryManager>,
 }
 
 impl LocalManager {
@@ -101,6 +103,8 @@ impl LocalManager {
         internal: impl FnOnce(&dyn Manager) -> Vec<Arc<dyn Plugin>>,
     ) -> Result<Self> {
         let docs: Arc<dyn DocManager> = Arc::new(LocalDocManager::open(&config.db_path).await?);
+        let history: Arc<dyn HistoryManager> =
+            Arc::new(LocalHistoryManager::open(&config.db_path).await?);
         let actions: Arc<dyn ActionManager> = Arc::new(LocalActionManager::open(Vec::new()).await?);
         let plugins = Arc::new(LocalPluginManager::with_folders(
             actions.clone(),
@@ -126,14 +130,15 @@ impl LocalManager {
             "built without the `transcription` feature".into(),
         ));
 
-        let manager = Self::from_parts(docs, actions, plugins.clone(), llm, transcription);
+        let manager =
+            Self::from_parts(docs, history, actions, plugins.clone(), llm, transcription);
         let internal = internal(&manager);
         plugins.reserve(internal.iter().map(|plugin| plugin.get_config().name));
         plugins.use_assistant(assistant_settings(&config.plugins.plugins));
         load_listed(
             &*manager.plugins,
             &config.plugins.plugins,
-            builtin(manager.docs(), manager.actions()),
+            builtin(manager.docs(), manager.actions(), manager.history()),
             internal,
         )
         .await?;
@@ -144,13 +149,18 @@ impl LocalManager {
     /// Loads no plugins: see [`load_builtin`].
     pub fn from_parts(
         docs: Arc<dyn DocManager>,
+        history: Arc<dyn HistoryManager>,
         actions: Arc<dyn ActionManager>,
         plugins: Arc<dyn PluginManager>,
         llm: Arc<dyn LLMManager>,
         transcription: Arc<dyn TranscriptionManager>,
     ) -> Self {
-        let commands =
-            LocalCommandManager::new(actions.clone(), plugins.clone(), llm.clone());
+        let commands = LocalCommandManager::new(
+            actions.clone(),
+            plugins.clone(),
+            llm.clone(),
+            history.clone(),
+        );
         Self {
             docs,
             actions,
@@ -158,6 +168,7 @@ impl LocalManager {
             llm,
             transcription,
             commands: Arc::new(commands),
+            history,
         }
     }
 }
@@ -185,5 +196,9 @@ impl Manager for LocalManager {
 
     fn commands(&self) -> Arc<dyn CommandManager> {
         self.commands.clone()
+    }
+
+    fn history(&self) -> Arc<dyn HistoryManager> {
+        self.history.clone()
     }
 }

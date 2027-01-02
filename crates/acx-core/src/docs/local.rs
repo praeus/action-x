@@ -3,7 +3,6 @@
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::{Arc, RwLock};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use async_trait::async_trait;
 use libsql::{params, Connection, Database, Row, TransactionBehavior, Value as SqlValue};
@@ -14,7 +13,7 @@ use super::{
     path, DocManager, Document, FilterOp, ListQuery, ListScope, Page, Scope, SearchHit,
     SortDirection, SortKey,
 };
-use crate::db::{count, fts_query, is_constraint, page_size};
+use crate::db::{self, count, fts_query, is_constraint, now_ms, page_size};
 use crate::name::{validate_name, validate_namespace, GLOBAL_NAMESPACE};
 use crate::schema::{compile, validate_with};
 use crate::{Error, Result};
@@ -85,29 +84,15 @@ pub struct LocalDocManager {
 impl LocalDocManager {
     /// Open (or create) a database file and bring its tables up to date.
     pub async fn open(path: impl AsRef<Path>) -> Result<Self> {
-        if let Some(parent) = path.as_ref().parent() {
-            if !parent.as_os_str().is_empty() {
-                tokio::fs::create_dir_all(parent).await?;
-            }
-        }
-        let db = libsql::Builder::new_local(path.as_ref()).build().await?;
-        Self::init(db, true).await
+        Self::init(db::open(path.as_ref()).await?).await
     }
 
     /// A private, throwaway in-memory database. Handy for tests.
     pub async fn open_in_memory() -> Result<Self> {
-        let db = libsql::Builder::new_local(":memory:").build().await?;
-        Self::init(db, false).await
+        Self::init(db::open_in_memory().await?).await
     }
 
-    async fn init(db: Database, wal: bool) -> Result<Self> {
-        let conn = db.connect()?;
-        // PRAGMAs that report a value return a row, so go through query().
-        if wal {
-            conn.query("PRAGMA journal_mode = WAL", ()).await?;
-        }
-        conn.query("PRAGMA busy_timeout = 5000", ()).await?;
-        conn.execute("PRAGMA foreign_keys = ON", ()).await?;
+    async fn init((db, conn): (Database, Connection)) -> Result<Self> {
         conn.execute_batch(MIGRATION).await?;
         Ok(Self {
             conn: Mutex::new(conn),
@@ -754,11 +739,4 @@ fn document_from_row(row: &Row) -> Result<Document> {
         created_at: row.get(4)?,
         updated_at: row.get(5)?,
     })
-}
-
-fn now_ms() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis() as i64)
-        .unwrap_or_default()
 }

@@ -5,7 +5,7 @@ mod common;
 use std::sync::Arc;
 
 use acx_core::{
-    actions::LocalActionManager, docs::LocalDocManager, llm::UnavailableLLM, transcription::UnavailableTranscriber, ActionSpec, AudioClip,
+    actions::LocalActionManager, docs::LocalDocManager, history::LocalHistoryManager, llm::UnavailableLLM, transcription::UnavailableTranscriber, ActionSpec, AudioClip,
     Error, ExecContext, GenerateOptions, ListQuery, LocalManager, LocalPluginManager, Manager, ManagerConfig, ModelStatus,
     Plugin, PluginAction, PluginConfig, PluginManager, Result, Scope,
 };
@@ -54,7 +54,7 @@ async fn built_in_plugins_run_through_the_manager() {
         .await
         .unwrap();
     let plugins = manager.plugins();
-    assert_eq!(plugins.list().await.unwrap(), ["actions", "docs"]);
+    assert_eq!(plugins.list().await.unwrap(), ["actions", "docs", "history"]);
     assert!(manager.actions().get("docs", "get").await.unwrap().is_some());
 
     let input = json!({"name": "n1", "contents": {"title": "Hi"}});
@@ -98,7 +98,7 @@ async fn start_listing(plugins: &str) -> LocalManager {
 #[tokio::test]
 async fn internal_plugins_load_when_listed_and_get_their_settings() {
     let manager = start_listing(r#"{"plugins": []}"#).await;
-    assert_eq!(manager.plugins().list().await.unwrap(), ["actions", "docs"]);
+    assert_eq!(manager.plugins().list().await.unwrap(), ["actions", "docs", "history"]);
 
     let listed = r#"{"plugins": [{"internal": "echo", "allowed_hosts": ["a.com"], "config": {"b": 2, "c": null, "d": 2}}]}"#;
     let manager = start_listing(listed).await;
@@ -124,12 +124,12 @@ async fn bad_entries_are_skipped() {
     )
     .await;
     let names = manager.plugins().list().await.unwrap();
-    assert_eq!(names, ["actions", "docs", "echo"]);
+    assert_eq!(names, ["actions", "docs", "echo", "history"]);
     let config = manager.actions().get_config("docs", "get").await.unwrap();
     assert_eq!(config, Some(json!({"x": 1})));
 
     let manager = start_listing("not json").await;
-    assert_eq!(manager.plugins().list().await.unwrap(), ["actions", "docs"]);
+    assert_eq!(manager.plugins().list().await.unwrap(), ["actions", "docs", "history"]);
 }
 
 #[tokio::test(start_paused = true)]
@@ -192,6 +192,7 @@ async fn parts_can_be_swapped() {
     let actions = Arc::new(LocalActionManager::open(Vec::new()).await.unwrap());
     let manager = LocalManager::from_parts(
         Arc::new(LocalDocManager::open_in_memory().await.unwrap()),
+        Arc::new(LocalHistoryManager::open_in_memory().await.unwrap()),
         actions.clone(),
         Arc::new(LocalPluginManager::new(actions)),
         Arc::new(UnavailableLLM("remote LLM offline".into())),

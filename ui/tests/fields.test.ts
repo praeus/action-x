@@ -5,7 +5,7 @@ import { fieldsOf, inputOf, textsOf } from "../src/fields";
 
 function proposal(schema: JsonSchema, input: Input = {}, missing: string[] = []): Proposal {
   const action = { namespace: "n", name: "a", description: "", read_only: false };
-  return { action: { ...action, input_schema: schema }, input, missing };
+  return { action: { ...action, input_schema: schema }, input, missing, from_result: [] };
 }
 
 const SCHEMA = {

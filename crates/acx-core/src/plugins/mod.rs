@@ -3,6 +3,7 @@
 
 mod actions;
 mod docs;
+mod history;
 mod local;
 mod startup;
 #[cfg(feature = "wasm")]
@@ -15,16 +16,22 @@ use schemars::JsonSchema;
 pub use actions::ActionPlugin;
 pub use acx_surface::plugins::*;
 pub use docs::DocPlugin;
+pub use history::HistoryPlugin;
 pub use local::{LocalPluginManager, PluginFolders};
 pub use startup::{assistant_settings, load_listed, PLUGINS_FILE};
 
-use crate::{ActionManager, DocManager, Result};
+use crate::{ActionManager, DocManager, HistoryManager, Result};
 
-/// The plugins every app has: [`DocPlugin`] and [`ActionPlugin`].
-pub fn builtin(docs: Arc<dyn DocManager>, actions: Arc<dyn ActionManager>) -> Vec<Arc<dyn Plugin>> {
+/// The plugins every app has: [`DocPlugin`], [`ActionPlugin`] and [`HistoryPlugin`].
+pub fn builtin(
+    docs: Arc<dyn DocManager>,
+    actions: Arc<dyn ActionManager>,
+    history: Arc<dyn HistoryManager>,
+) -> Vec<Arc<dyn Plugin>> {
     vec![
         Arc::new(DocPlugin::new(docs)),
         Arc::new(ActionPlugin::new(actions)),
+        Arc::new(HistoryPlugin::new(history)),
     ]
 }
 
@@ -34,8 +41,9 @@ pub async fn load_builtin(
     plugins: &dyn PluginManager,
     docs: Arc<dyn DocManager>,
     actions: Arc<dyn ActionManager>,
+    history: Arc<dyn HistoryManager>,
 ) -> Result<()> {
-    for plugin in builtin(docs, actions) {
+    for plugin in builtin(docs, actions, history) {
         plugins.load(plugin, PluginSettings::default()).await?;
     }
     Ok(())

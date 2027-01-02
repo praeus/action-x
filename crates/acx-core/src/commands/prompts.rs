@@ -5,6 +5,7 @@ use chrono::{Days, NaiveDate};
 use serde_json::{json, Map, Value};
 
 use super::local::id;
+use super::reply::Earlier;
 use crate::{Action, GenerateOptions};
 
 /// A question for the model: the prompt and how to generate the answer.
@@ -18,8 +19,30 @@ fn question(system: impl Into<String>, user: String, schema: Value, max_tokens: 
     (user, options)
 }
 
+/// What the user wants.
+#[derive(Clone, Copy)]
+pub struct Asked<'a> {
+    pub request: &'a str,
+    /// What the request is a reply to.
+    pub earlier: Option<&'a Earlier>,
+}
+
+impl Asked<'_> {
+    /// The end of a question.
+    fn text(self) -> String {
+        let request = self.request;
+        match self.earlier {
+            None => format!("Request: {request}"),
+            Some(earlier) => format!(
+                "{}\n\nThe request is a reply to that, and may refer to it.\nRequest: {request}",
+                earlier.text
+            ),
+        }
+    }
+}
+
 /// Asks for a list of search queries.
-pub fn queries(request: &str) -> Question {
+pub fn queries(asked: Asked) -> Question {
     let system = "You turn a user's request into search queries for a list of app actions. \
         Reply with a JSON array of 2 to 4 short queries. Each names the kind of action, with \
         different words, and leaves out names and details.\n\
@@ -28,12 +51,16 @@ pub fn queries(request: &str) -> Question {
         "type": "array", "minItems": 2, "maxItems": 4,
         "items": { "type": "string", "minLength": 3, "maxLength": 40 }
     });
-    question(system, request.to_owned(), schema, 250)
+    let user = match asked.earlier {
+        None => asked.request.to_owned(),
+        Some(_) => asked.text(),
+    };
+    question(system, user, schema, 250)
 }
 
 /// Asks for the number of one of the actions, from 1, or `none`. This is no JSON: held to
 /// `"none"` with its quotes, models that mean `none` often pick a number instead.
-pub fn choice(request: &str, actions: &[Action]) -> Question {
+pub fn choice(asked: Asked, actions: &[Action]) -> Question {
     let system = "You pick the action that does what the user asks. Reply with its number only, \
         or none if no action does it.";
     let mut user = String::from("Actions:\n");
@@ -46,7 +73,7 @@ pub fn choice(request: &str, actions: &[Action]) -> Question {
         }
         user.push('\n');
     }
-    user += &format!("none. No action fits\n\nRequest: {request}");
+    user += &format!("none. No action fits\n\n{}", asked.text());
     let numbers = (1..=actions.len()).map(|n| n.to_string());
     let options = GenerateOptions::deterministic()
         .system(system)
@@ -65,7 +92,7 @@ fn shorten(text: &str) -> String {
 /// parameters that the request does not give. `problem` is what was wrong with an earlier
 /// answer.
 pub fn input(
-    request: &str,
+    asked: Asked,
     action: &Action,
     schema: &Value,
     today: NaiveDate,
@@ -79,10 +106,11 @@ pub fn input(
         days(today)
     );
     let mut user = format!(
-        "Action: {}: {}\nParameters (JSON Schema): {}\n\nRequest: {request}",
+        "Action: {}: {}\nParameters (JSON Schema): {}\n\n{}",
         id(action),
         action.spec.description,
-        without_titles(schema)
+        without_titles(schema),
+        asked.text()
     );
     if let Some(problem) = problem {
         user += &format!("\n\nAn earlier answer was wrong: {problem}");

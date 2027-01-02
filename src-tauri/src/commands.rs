@@ -7,12 +7,13 @@ use std::path::PathBuf;
 
 use acx_env::Variables;
 use acx_core::{
-    Action, ActionHit, ActionQuery, AllowedAction, AllowedActions, AllowedHosts, AssistantSettings, AudioClip, Document, GenerateOptions, ListQuery, ModelStatus, Page, PluginInfo,
-    PluginSettings, Proposal, Scope, SearchHit, Transcript,
+    Action, ActionHit, ActionQuery, AllowedAction, AllowedActions, AllowedHosts, Answer,
+    AssistantSettings, AudioClip, Document, GenerateOptions, HistoryEntry, HistoryQuery, ListQuery,
+    ModelStatus, Page, PluginInfo, PluginSettings, Scope, SearchHit, Transcript,
 };
 use futures::StreamExt;
 use serde::Serialize;
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 use tauri::ipc::Channel;
 use tauri::State;
 
@@ -326,32 +327,30 @@ pub async fn plugin_install(
 
 // ----- commands in natural language --------------------------------------
 
-/// The action for a request such as "email Bob that I'm late", or null if none fits.
-/// Runs nothing.
+/// The action for a request such as "email Bob that I'm late", with a null `proposal` if
+/// none fits. Runs nothing. For a reply to an earlier request, `reply_to` is its `id`.
 #[tauri::command]
 pub async fn command_propose(
     state: State<'_, AppState>,
     request: String,
-) -> Result<Option<Proposal>> {
-    state.0.commands().propose(&request).await
+    reply_to: Option<i64>,
+) -> Result<Answer> {
+    state.0.commands().propose(&request, reply_to).await
 }
 
-/// Run a proposed action, with the limits of the assistant. One that is not `read_only`
-/// fails with `not_confirmed` unless the user has `confirmed` it.
+/// Run the action proposed for the history entry `entry`, with the limits of the
+/// assistant. One that is not `read_only` fails with `not_confirmed` unless the user has
+/// `confirmed` it.
 #[tauri::command]
 pub async fn command_run(
     state: State<'_, AppState>,
-    plugin: String,
-    action: String,
-    input: Option<Value>,
+    entry: i64,
+    input: Option<Map<String, Value>>,
     confirmed: Option<bool>,
 ) -> Result<Value> {
-    let input = input.unwrap_or_else(|| json!({}));
     let confirmed = confirmed.unwrap_or_default();
-    let plugins = state.0.plugins();
-    plugins
-        .exec_as_assistant(&plugin, &action, input, confirmed)
-        .await
+    let commands = state.0.commands();
+    commands.run(entry, input.unwrap_or_default(), confirmed).await
 }
 
 /// What the assistant may use.
@@ -368,6 +367,41 @@ pub async fn assistant_set(
     settings: AssistantSettings,
 ) -> Result<()> {
     state.0.plugins().set_assistant(settings).await
+}
+
+// ----- history -----------------------------------------------------------
+//
+// `command_propose` and `command_run` add to it.
+
+/// Newest first.
+#[tauri::command]
+pub async fn history_list(
+    state: State<'_, AppState>,
+    query: Option<HistoryQuery>,
+) -> Result<Page<HistoryEntry>> {
+    state.0.history().list(&query.unwrap_or_default()).await
+}
+
+#[tauri::command]
+pub async fn history_search(
+    state: State<'_, AppState>,
+    text: String,
+    query: Option<HistoryQuery>,
+) -> Result<Page<HistoryEntry>> {
+    let query = query.unwrap_or_default();
+    state.0.history().search(&text, &query).await
+}
+
+/// Returns whether there was one.
+#[tauri::command]
+pub async fn history_delete(state: State<'_, AppState>, id: i64) -> Result<bool> {
+    state.0.history().delete(id).await
+}
+
+/// Delete all of it. Returns how many entries there were.
+#[tauri::command]
+pub async fn history_clear(state: State<'_, AppState>) -> Result<u64> {
+    state.0.history().clear().await
 }
 
 // ----- env ---------------------------------------------------------------

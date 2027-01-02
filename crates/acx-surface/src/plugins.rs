@@ -385,7 +385,7 @@ pub const ASSISTANT: &str = "assistant";
 #[serde(deny_unknown_fields, default)]
 pub struct AssistantSettings {
     /// By default the actions of the standard plugins that make sense without a
-    /// namespace: `docs`, `http`, `browser`, `forms`, and reading from `env`.
+    /// namespace: `docs`, `http`, `browser`, `forms`, `history`, and reading from `env`.
     pub allowed_actions: AllowedActions,
     /// Also needs the actions of `http` in `allowed_actions`. None by default.
     pub allowed_hosts: AllowedHosts,
@@ -393,7 +393,9 @@ pub struct AssistantSettings {
 
 impl Default for AssistantSettings {
     fn default() -> Self {
-        let actions = ["docs/*", "http/*", "browser/*", "forms/*", "env/get", "env/list"];
+        let actions = [
+            "docs/*", "http/*", "browser/*", "forms/*", "env/get", "env/list", "history/*",
+        ];
         Self {
             allowed_actions: AllowedActions::parse(actions).expect("valid entries"),
             allowed_hosts: AllowedHosts::default(),
