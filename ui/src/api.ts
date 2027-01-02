@@ -3,6 +3,8 @@
 
 import { invoke } from "@tauri-apps/api/core";
 
+import { readableError } from "./messages";
+
 export { isTauri } from "@tauri-apps/api/core";
 
 /** As far as the page looks into it: see `fields.ts`. */
@@ -56,10 +58,19 @@ export interface ApiError {
   details?: unknown;
 }
 
-/** The text of anything that was thrown. */
+/** The host that the assistant may not open yet, if that is why something failed. */
+export function refusedHost(error: unknown): string | undefined {
+  const { kind, details } = (error ?? {}) as Partial<ApiError>;
+  if (kind !== "host_not_allowed") return undefined;
+  const { caller, host } = details as { caller: string; host: string };
+  // A plugin has its own list, in `plugins.json`.
+  return caller === "assistant" ? host : undefined;
+}
+
+/** The text of anything that was thrown, for the user. */
 export function errorMessage(error: unknown): string {
   const message = (error as Partial<ApiError> | null)?.message;
-  return message ?? String(error);
+  return readableError(message ?? String(error));
 }
 
 /** `replyTo` is the id of the history entry that this is a reply to. */

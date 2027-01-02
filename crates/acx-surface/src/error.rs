@@ -63,6 +63,15 @@ pub enum Error {
     #[error("not allowed: {0}")]
     NotAllowed(String),
 
+    /// The `allowed_hosts` of a plugin or of the assistant do not include a host.
+    #[error("not allowed: {} may not open `{host}`", called(.caller))]
+    HostNotAllowed {
+        /// The name of the plugin, or [`ASSISTANT`](crate::plugins::ASSISTANT).
+        caller: String,
+        /// As it would be in `allowed_hosts`.
+        host: String,
+    },
+
     /// The assistant picked an action that is not read-only, and the user has not
     /// confirmed it.
     #[error("not confirmed: {0}")]
@@ -96,6 +105,13 @@ pub enum Error {
     ServiceStopped(&'static str),
 }
 
+fn called(caller: &str) -> String {
+    match caller {
+        crate::plugins::ASSISTANT => "the assistant".into(),
+        plugin => format!("the plugin `{plugin}`"),
+    }
+}
+
 pub type Result<T, E = Error> = std::result::Result<T, E>;
 
 #[cfg(feature = "libsql")]
@@ -126,6 +142,7 @@ impl Error {
             Error::Transcription(_) => "transcription",
             Error::Audio(_) => "audio",
             Error::NotAllowed(_) => "not_allowed",
+            Error::HostNotAllowed { .. } => "host_not_allowed",
             Error::NotConfirmed(_) => "not_confirmed",
             Error::Plugin(_) => "plugin",
             Error::Busy(_) => "busy",
@@ -145,6 +162,10 @@ impl Serialize for Error {
         s.serialize_field("message", &self.to_string())?;
         match self {
             Error::Validation(errors) => s.serialize_field("details", errors)?,
+            Error::HostNotAllowed { caller, host } => {
+                let details = serde_json::json!({ "caller": caller, "host": host });
+                s.serialize_field("details", &details)?
+            }
             _ => s.serialize_field("details", &Option::<()>::None)?,
         }
         s.end()

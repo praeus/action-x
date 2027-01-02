@@ -1,6 +1,7 @@
 // Values as the user reads them.
 
 import type { ModelStatus } from "./api";
+import { readableError } from "./messages";
 
 export function readableSize(bytes: number): string {
   return bytes >= 1e9 ? `${(bytes / 1e9).toFixed(1)} GB` : `${Math.round(bytes / 1e6)} MB`;
@@ -14,7 +15,8 @@ export function percentage({ downloaded, total }: { downloaded: number; total: n
 
 /** Why a model is not ready, if something went wrong. */
 export function modelError(status: ModelStatus | undefined): string | null {
-  return status?.state === "failed" || status?.state === "not_downloaded" ? status.error : null;
+  const failed = status?.state === "failed" || status?.state === "not_downloaded";
+  return failed && status.error ? readableError(status.error) : null;
 }
 
 /** The time alone if it is today. */

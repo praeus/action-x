@@ -1,4 +1,6 @@
-use acx_core::PluginSettings;
+use acx_core::{
+    AllowedActions, AllowedHosts, AssistantSettings, Error, PluginManager, PluginSettings,
+};
 use acx_http::HttpPlugin;
 use acx_testing::Harness;
 use serde_json::{json, Value};
@@ -201,14 +203,17 @@ async fn plugins_reach_only_their_allowed_hosts() {
         let url = format!("{}/{path}", server.uri());
         assert_eq!(get("limited", url.clone()).await.unwrap()["status"], 200);
         // Allowed to run the action, but no hosts.
-        assert_eq!(get("gmail", url).await.unwrap_err().kind(), "not_allowed");
+        assert_eq!(get("gmail", url).await.unwrap_err().kind(), "host_not_allowed");
     }
     for url in [
         format!("{}/away", server.uri()),
         format!("{}/ok", other.uri()),
     ] {
         let error = get("limited", url).await.unwrap_err();
-        assert_eq!(error.kind(), "not_allowed", "{error}");
+        let Error::HostNotAllowed { caller, host } = &error else {
+            panic!("{error}");
+        };
+        assert_eq!((caller.as_str(), host), ("limited", &other.address().to_string()));
     }
     let error = get("limited", format!("{}/loop", server.uri()))
         .await
@@ -217,4 +222,27 @@ async fn plugins_reach_only_their_allowed_hosts() {
 
     let away = json!({"url": format!("{}/away", server.uri())});
     assert_eq!(http.ui("get", away).await.unwrap()["status"], 200);
+}
+
+#[tokio::test]
+async fn the_assistant_has_its_own_hosts() {
+    let http = Harness::new(HttpPlugin::new().unwrap()).await;
+    let get = json!({"url": "https://www.example.com/x"});
+    let error = http.assistant("get", get).await.unwrap_err();
+    let value = serde_json::to_value(&error).unwrap();
+    let details = json!({"caller": "assistant", "host": "www.example.com"});
+    assert_eq!((&value["kind"], &value["details"]), (&json!("host_not_allowed"), &details));
+    let message = "not allowed: the assistant may not open `www.example.com`";
+    assert_eq!(value["message"], message);
+
+    let (server, http) = start().await;
+    Mock::given(path("/ok")).respond_with(ResponseTemplate::new(200)).mount(&server).await;
+    let settings = AssistantSettings {
+        allowed_actions: AllowedActions::parse(["http/get"]).unwrap(),
+        allowed_hosts: AllowedHosts::parse([server.address().to_string()]).unwrap(),
+    };
+    http.plugins.set_assistant(settings).await.unwrap();
+    let get = json!({"url": format!("{}/ok", server.uri())});
+    let response = http.plugins.exec_as_assistant("http", "get", get, false).await.unwrap();
+    assert_eq!(response["status"], 200);
 }

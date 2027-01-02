@@ -2,6 +2,7 @@ import { useEffect, useRef } from "react";
 
 import type { Action } from "./api";
 import type { Field, Texts } from "./fields";
+import { Prose } from "./Prose";
 
 interface Props {
   action: Action;
@@ -27,7 +28,9 @@ export function ProposalForm({ action, fields, texts, running, onChange, onRun, 
         {field.missing && ": please fill in"}
       </span>
       <Entry field={field} text={texts[field.name] ?? ""} onChange={onChange} />
-      <span className="note">{field.note}</span>
+      <span className="note">
+        <Prose text={field.note} />
+      </span>
     </label>
   );
   const folded = fields.filter((field) => !field.shown);
@@ -41,7 +44,9 @@ export function ProposalForm({ action, fields, texts, running, onChange, onRun, 
         onRun();
       }}
     >
-      <h2>{action.description}</h2>
+      <h2>
+        <Prose text={action.description} />
+      </h2>
       <p>
         <code>{`${action.namespace}/${action.name}`}</code>
       </p>

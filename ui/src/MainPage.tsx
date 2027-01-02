@@ -2,11 +2,14 @@ import { useEffect, useRef, useState, type FormEvent } from "react";
 
 import {
   actionGet,
+  assistantGet,
+  assistantSet,
   commandPropose,
   commandRun,
   errorMessage,
   historyDelete,
   isTauri,
+  refusedHost,
   type HistoryEntry,
   type Proposal,
 } from "./api";
@@ -15,6 +18,7 @@ import { modelError } from "./format";
 import { HistoryList } from "./HistoryList";
 import { Icon } from "./Icon";
 import { ModelButton } from "./ModelButton";
+import { Prose } from "./Prose";
 import { ProposalForm } from "./ProposalForm";
 import { TranscribeButton } from "./TranscribeButton";
 import { useHistory } from "./useHistory";
@@ -37,6 +41,8 @@ function opened(entry: number, proposal: Proposal): Open {
 interface Message {
   text: string;
   isError?: boolean;
+  /** A website that the assistant may not open, which the user can allow. */
+  refused?: string;
 }
 
 const NOTHING: Message = { text: "" };
@@ -63,7 +69,8 @@ export function MainPage({ models, visible }: Props) {
   // Counts requests, so that a late answer to an old one is dropped.
   const turn = useRef(0);
 
-  const fail = (error: unknown) => setMessage({ text: errorMessage(error), isError: true });
+  const fail = (error: unknown) =>
+    setMessage({ text: errorMessage(error), isError: true, refused: refusedHost(error) });
   const history = useHistory(fail);
 
   // The settings can clear it.
@@ -127,6 +134,21 @@ export function MainPage({ models, visible }: Props) {
       setFinding(false);
       history.refresh();
     }
+  }
+
+  /** Let the assistant open a website from now on, and run the action again. */
+  async function allow(host: string, open: Open) {
+    setRunning(true);
+    try {
+      const settings = await assistantGet();
+      const allowed_hosts = [...settings.allowed_hosts, host];
+      await assistantSet({ ...settings, allowed_hosts });
+    } catch (error) {
+      setRunning(false);
+      fail(error);
+      return;
+    }
+    await run(open, true);
   }
 
   function cancel() {
@@ -232,13 +254,27 @@ export function MainPage({ models, visible }: Props) {
       )}
       {[...new Set(errors)].map((error) => (
         <p key={error} className="error">
-          {error}
+          <Prose text={error} />
         </p>
       ))}
       <div ref={top}>
         <p role="status" className={message.isError ? "error" : undefined}>
-          {message.text}
+          <Prose text={message.text} />
         </p>
+        {message.refused && open && (
+          <div>
+            <p className="note">
+              You can allow it for all later requests too. The list is in the settings.
+            </p>
+            <button
+              className="main"
+              disabled={running}
+              onClick={() => message.refused && allow(message.refused, open)}
+            >
+              Allow {message.refused} and run
+            </button>
+          </div>
+        )}
         {open && (
           <ProposalForm
             key={open.entry}

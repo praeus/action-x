@@ -162,13 +162,15 @@ impl HttpPlugin {
 
     async fn send(
         &self,
-        hosts: Option<&AllowedHosts>,
+        ctx: &ExecContext,
         config: Config,
         method: Method,
         request: RequestWithBody,
     ) -> Result<Response> {
         let url = parse_url(&request.url, &request.query)?;
-        check_host(hosts, &url).map_err(|e| Error::NotAllowed(e.to_string()))?;
+        let hosts = ctx.allowed_hosts();
+        let http_error = |e| http_error(e, ctx.caller_name());
+        check_host(hosts, &url).map_err(|e| e.by(ctx.caller_name()))?;
         let mut headers = parse_headers(&request.headers)?;
         let body = request.body.map(encode).transpose()?;
         let mut builder = self
@@ -228,7 +230,7 @@ fn build_client(hosts: Option<AllowedHosts>) -> Result<Client> {
         .user_agent(concat!("action-x/", env!("CARGO_PKG_VERSION")))
         .redirect(redirects)
         .build()
-        .map_err(http_error)
+        .map_err(|e| Error::Http(e.to_string()))
 }
 
 /// A host that the caller's `allowed_hosts` do not include.
@@ -237,11 +239,20 @@ struct HostRefused(String);
 
 impl fmt::Display for HostRefused {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "the plugin's `allowed_hosts` do not include {}", self.0)
+        write!(f, "`allowed_hosts` do not include {}", self.0)
     }
 }
 
 impl std::error::Error for HostRefused {}
+
+impl HostRefused {
+    fn by(&self, caller: &str) -> Error {
+        Error::HostNotAllowed {
+            caller: caller.to_owned(),
+            host: self.0.clone(),
+        }
+    }
+}
 
 fn check_host(hosts: Option<&AllowedHosts>, url: &Url) -> Result<(), HostRefused> {
     let Some(hosts) = hosts else { return Ok(()) };
@@ -250,6 +261,8 @@ fn check_host(hosts: Option<&AllowedHosts>, url: &Url) -> Result<(), HostRefused
     let port = url.port_or_known_default().unwrap_or_default();
     match hosts.allows(host, port) {
         true => Ok(()),
+        // An entry without a port stands for these two.
+        false if matches!(port, 80 | 443) => Err(HostRefused(host.to_owned())),
         false => Err(HostRefused(format!("{host}:{port}"))),
     }
 }
@@ -303,13 +316,13 @@ fn encode(body: Body) -> Result<(Option<&'static str>, Vec<u8>)> {
 }
 
 /// Leaves out the URL, whose query may hold a secret.
-fn http_error(error: reqwest::Error) -> Error {
+fn http_error(error: reqwest::Error, caller: &str) -> Error {
     let error = error.without_url();
     let mut message = error.to_string();
     let mut source = std::error::Error::source(&error);
     while let Some(cause) = source {
         if let Some(refused) = cause.downcast_ref::<HostRefused>() {
-            return Error::NotAllowed(format!("redirected: {refused}"));
+            return refused.by(caller);
         }
         message.push_str(&format!(": {cause}"));
         source = cause.source();
@@ -364,7 +377,7 @@ impl Plugin for HttpPlugin {
         };
         let config = parse_input(ctx.config().clone())?;
         Ok(serde_json::to_value(
-            self.send(ctx.allowed_hosts(), config, method, request)
+            self.send(ctx, config, method, request)
                 .await?,
         )?)
     }

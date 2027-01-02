@@ -379,7 +379,7 @@ fn app_error(error: types::Error) -> Error {
         "already_exists" => Error::AlreadyExists,
         "invalid_argument" => Error::InvalidArgument,
         "validation" => |message| Error::Validation(vec![message]),
-        "not_allowed" => Error::NotAllowed,
+        "not_allowed" | "host_not_allowed" => Error::NotAllowed,
         "busy" => Error::Busy,
         "http" => Error::Http,
         "secrets" => Error::Secrets,

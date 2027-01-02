@@ -3,6 +3,8 @@ import { useEffect, useRef } from "react";
 import type { HistoryEntry, HistoryState } from "./api";
 import { readableTime } from "./format";
 import { Icon } from "./Icon";
+import { readableError } from "./messages";
+import { Prose } from "./Prose";
 import type { History } from "./useHistory";
 
 const STATES: Record<HistoryState, string> = {
@@ -89,7 +91,11 @@ function Entry({ entry, repliedTo, isLatest, onReply, onOpen, onDelete }: EntryP
         {" · "}
         <time>{readableTime(entry.created_at)}</time>
       </p>
-      {error && <p className="error">{error}</p>}
+      {error && (
+        <p className="error">
+          <Prose text={readableError(error)} />
+        </p>
+      )}
       {state === "done" && result !== null && (
         <details open={isLatest || undefined}>
           <summary>Result</summary>
