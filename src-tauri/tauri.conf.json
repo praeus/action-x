@@ -11,6 +11,7 @@
     "windows": [
       {
         "title": "Action X",
+        "create": false,
         "width": 1000,
         "height": 700
       }

@@ -60,6 +60,8 @@
       const $ = (id) => document.getElementById(id);
       let proposal = null;
       let fields = [];
+      let llmIsReady = false;
+      const WAITING = "Waiting for the language model to get ready…";
       // Counts requests, so that a late answer to an old one is dropped.
       let turn = 0;
 
@@ -217,7 +219,7 @@
         const mine = ++turn;
         clear();
         $("find").disabled = true;
-        say("Thinking…");
+        say(llmIsReady ? "Thinking…" : WAITING);
         try {
           const found = await invoke("command_propose", { request: $("request").value });
           if (mine !== turn) return;
@@ -247,8 +249,15 @@
       async function poll() {
         const show = (s) => s.state + (s.state === "downloading" && s.total
           ? ` ${Math.round((100 * s.downloaded) / s.total)}%` : "");
-        $("llm").textContent = show(await invoke("llm_status"));
-        $("asr").textContent = show(await invoke("transcription_status"));
+        try {
+          const llm = await invoke("llm_status");
+          $("llm").textContent = show(llm);
+          llmIsReady = llm.state === "ready";
+          if (llmIsReady && $("message").textContent === WAITING) say("Thinking…");
+          $("asr").textContent = show(await invoke("transcription_status"));
+        } catch (error) {
+          console.warn("no status:", error);
+        }
         setTimeout(poll, 1000);
       }
 

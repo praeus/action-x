@@ -250,7 +250,8 @@ fn load(config: &LlmConfig, path: &Path, card_only: bool) -> Result<LlamaModel> 
         let model = LlamaModel::load_from_file(backend(), path, &params)
             .map_err(|e| Error::Llm(format!("loading {}: {e}", path.display())))?;
         if card.is_some() {
-            new_context(&model, config)?; // needs graphics memory as well
+            // This needs graphics memory as well.
+            warm_up(&mut new_context(&model, config)?)?;
         }
         Ok(model)
     };
@@ -272,6 +273,30 @@ fn new_context<'m>(model: &'m LlamaModel, config: &LlmConfig) -> Result<LlamaCon
         .with_n_threads(threads)
         .with_n_threads_batch(threads);
     model.new_context(backend(), params).map_err(llm_err)
+}
+
+/// Use the graphics card once in each way that requests do. The first time that a program
+/// does so the driver compiles its shaders, which can take half a minute, and the first
+/// request would seem stuck.
+fn warm_up(ctx: &mut LlamaContext) -> Result<()> {
+    let mut batch = LlamaBatch::new(BATCH, 1);
+    // Prompts of any length, and answers, which come token by token. The shaders for
+    // multiplying matrices depend on the length, with limits such as 128 and 256.
+    for length in [BATCH, 200, 100, 40, 1] {
+        let length = length.min(ctx.n_ctx() as usize);
+        batch.clear();
+        for pos in 0..length {
+            let is_last = pos + 1 == length;
+            batch
+                .add(LlamaToken::new(0), pos as i32, &[0], is_last)
+                .map_err(llm_err)?;
+        }
+        ctx.clear_kv_cache();
+        ctx.decode(&mut batch).map_err(llm_err)?;
+        // The card works on its own until someone wants the result.
+        let _ = ctx.get_logits_ith(batch.n_tokens() - 1);
+    }
+    Ok(())
 }
 
 fn context_size(model: &LlamaModel, config: &LlmConfig) -> u32 {
