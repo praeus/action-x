@@ -40,7 +40,8 @@ crates/acx-*/         the others are plugins, a crate each (see "Plugin crates")
 crates/acx-testing/   runs a plugin as the app would, for the tests of those crates
 src-tauri/            the Tauri app: starts LocalManager, exposes it as commands
   gen/android/        generated Android project (`tauri android init`)
-ui/                   a simple frontend (static HTML): type a request, confirm, see the result
+ui/                   the frontend (TypeScript and React, built with Vite): type a
+                      request, confirm, see the result; src/api.ts has the commands
 tools/command-bench/  measures how well a model turns requests into actions
 ```
 
@@ -479,7 +480,8 @@ runs any action, and `command_run` one that the assistant proposed, with its lim
 Errors are `{kind, message, details}`.
 
 ```js
-const { invoke, Channel } = window.__TAURI__.core;
+import { Channel, invoke } from "@tauri-apps/api/core";
+
 await invoke("doc_merge_upsert", { namespace: "notes", name: "n1", patch: { title: "Hi" } });
 const page = await invoke("doc_search", { namespace: "notes", text: "hi", query: { limit: 20 } });
 const hits = await invoke("action_search", { text: "send an email to Bob", query: { match: "any" } });
@@ -494,22 +496,22 @@ await invoke("llm_prompt_stream", { prompt: "Hello", onEvent });
 
 ## Building
 
-Prerequisites: Rust with the Android targets, Node, CMake, LLVM
+Prerequisites: Rust with the Android targets, [Bun](https://bun.sh), CMake, LLVM
 (`LIBCLANG_PATH`), Visual Studio Build Tools on Windows, and for Android the
 SDK + NDK with `ANDROID_HOME` and `NDK_HOME` set.
 
 ```
-npm install
-npm run tauri dev                                    # desktop
-npm run tauri build                                  # desktop installer
-npm run tauri android build -- --target aarch64 --apk  # Android
+bun install
+bun run tauri dev                                    # desktop
+bun run tauri build                                  # desktop installer
+bun run tauri android build --target aarch64 --apk     # Android
 ```
 
 To run the LLM on a graphics card (NVIDIA, AMD or Intel), install the
 [Vulkan SDK](https://vulkan.lunarg.com/) and add the feature `vulkan`:
 
 ```
-npm run tauri build -- --features vulkan
+bun run tauri build --features vulkan
 ```
 
 The resulting app needs a graphics driver with Vulkan to start. On Windows, also install
@@ -529,6 +531,8 @@ reports that the processor is too old.
 ## Tests
 
 ```
+bun test                                     # the frontend
+bun run typecheck
 cargo test -p acx-core                       # fast tests (no model downloads)
 cargo test -p acx-core -- --include-ignored  # also the model tests
 cargo test -p acx-http                       # likewise for the other plugin crates

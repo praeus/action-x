@@ -25,6 +25,7 @@ rustc-ice-*.txt
 
 # Tauri / Node
 node_modules/
+/ui/dist/
 src-tauri/gen/schemas/
 
 # Packaged WASM plugins

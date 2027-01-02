@@ -1,0 +1,3 @@
+[test]
+root = "ui/tests"
+preload = ["./ui/tests/setup.ts"]
