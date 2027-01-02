@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use acx_core::{
     actions::LocalActionManager, docs::LocalDocManager, history::LocalHistoryManager, llm::UnavailableLLM, transcription::UnavailableTranscriber, ActionSpec, AudioClip,
-    Error, ExecContext, GenerateOptions, ListQuery, LocalManager, LocalPluginManager, Manager, ManagerConfig, ModelStatus,
+    Error, ExecContext, GenerateOptions, ListQuery, LocalManager, LocalPluginManager, LocalSettingsManager, Manager, ManagerConfig, ModelStatus,
     Plugin, PluginAction, PluginConfig, PluginManager, Result, Scope,
 };
 use async_trait::async_trait;
@@ -193,6 +193,7 @@ async fn parts_can_be_swapped() {
     let manager = LocalManager::from_parts(
         Arc::new(LocalDocManager::open_in_memory().await.unwrap()),
         Arc::new(LocalHistoryManager::open_in_memory().await.unwrap()),
+        Arc::new(LocalSettingsManager::open_in_memory().await.unwrap()),
         actions.clone(),
         Arc::new(LocalPluginManager::new(actions)),
         Arc::new(UnavailableLLM("remote LLM offline".into())),

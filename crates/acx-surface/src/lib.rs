@@ -1,6 +1,6 @@
 //! The service surface of action-x.
 //!
-//! Everything is reached through the [`Manager`] trait, which hands out seven
+//! Everything is reached through the [`Manager`] trait, which hands out eight
 //! sub-managers:
 //!
 //! * [`DocManager`]: JSON documents, segmented by namespace and validated against
@@ -12,6 +12,7 @@
 //! * [`TranscriptionManager`]: speech to text.
 //! * [`CommandManager`]: finds the action for a request in natural language, and runs it.
 //! * [`HistoryManager`]: the requests so far, and what came of them.
+//! * [`SettingsManager`]: what the user can set.
 //!
 //! This crate holds only the traits and the types they use, and has no
 //! native dependencies. Implementations live elsewhere: `acx-core` provides
@@ -27,6 +28,7 @@ pub mod llm;
 pub mod manager;
 pub mod name;
 pub mod plugins;
+pub mod settings;
 pub mod status;
 pub mod transcription;
 
@@ -41,13 +43,18 @@ pub use docs::{
 };
 pub use error::{Error, Result};
 pub use history::{HistoryEntry, HistoryManager, HistoryQuery, HistoryState, HistoryUpdate};
-pub use llm::{GenerateOptions, LLMManager, TokenStream, UnavailableLLM};
+pub use llm::{
+    FoundModel, GenerateOptions, LLMManager, LlmModels, ModelInfo, TokenStream, UnavailableLLM,
+};
 pub use manager::Manager;
 pub use name::GLOBAL_NAMESPACE;
 pub use plugins::{
     ActionRunner, AllowedAction, AllowedActions, AllowedHost, AllowedHosts,
     AssistantSettings, ExecContext, Plugin, PluginAction, PluginConfig,
     PluginInfo, PluginManager, PluginMetadata, PluginSettings, ASSISTANT,
+};
+pub use settings::{
+    CustomModel, LlmSettings, ModelSource, Settings, SettingsManager, TranscriptionSettings,
 };
 pub use status::ModelStatus;
 pub use transcription::{AudioClip, Transcript, TranscriptionManager, UnavailableTranscriber};

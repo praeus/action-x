@@ -17,14 +17,15 @@ The project started as a copy of
 ## Layout
 
 ```
-crates/acx-surface/   the service surface: Manager, DocManager, HistoryManager, ActionManager,
-                      PluginManager, LLMManager, TranscriptionManager,
+crates/acx-surface/   the service surface: Manager, DocManager, HistoryManager, SettingsManager,
+                      ActionManager, PluginManager, LLMManager, TranscriptionManager,
                       CommandManager traits, their types and Error
                       (no native deps; share this with UIs, clients, other crates)
 crates/acx-core/      local implementations (no Tauri dependency); re-exports the surface
   src/manager.rs      LocalManager + ManagerConfig
   src/docs/           LocalDocManager (libSQL), field paths
   src/history/        LocalHistoryManager (libSQL)
+  src/settings/       LocalSettingsManager (libSQL)
   src/actions/        LocalActionManager (in-memory libSQL)
   src/plugins/        LocalPluginManager, and the built-in DocPlugin,
                       ActionPlugin and HistoryPlugin; wasm/ loads, runs and installs WASM plugins
@@ -33,8 +34,8 @@ crates/acx-core/      local implementations (no Tauri dependency); re-exports th
   src/commands/       LocalCommandManager
   src/transcription/  LocalTranscriptionManager (sherpa-onnx)
   src/models.rs       model download
-  tests/              docs, actions, plugins, wasm, llm, transcription, commands
-                      and manager tests
+  tests/              docs, history, settings, actions, plugins, wasm, llm,
+                      transcription, commands and manager tests
 wit/plugin.wit        the interfaces between the app and WASM plugins
 plugins/hello/        a sample WASM plugin
 crates/acx-*/         the others are plugins, a crate each (see "Plugin crates")
@@ -56,8 +57,8 @@ surface, so `acx_core::DocManager` and `acx_surface::DocManager` are the same
 trait.
 
 Everything is reached through `Manager`, whose sub-managers are trait objects:
-`docs()` → `DocManager`, `history()` → `HistoryManager`, `actions()` → `ActionManager`, `plugins()` →
-`PluginManager`, `llm()` → `LLMManager`, `transcription()` →
+`docs()` → `DocManager`, `history()` → `HistoryManager`, `settings()` →
+`SettingsManager`, `actions()` → `ActionManager`, `plugins()` → `PluginManager`, `llm()` → `LLMManager`, `transcription()` →
 `TranscriptionManager`, `commands()` → `CommandManager`. All methods are async (tokio). `LocalManager` runs
 them in-process; `LocalManager::from_parts` accepts any implementations, so a
 client for a remote service can replace a local one later.
@@ -126,6 +127,26 @@ The built-in plugin `history` has the actions `get`, `list` and `search`, for re
 such as "what did I ask about Bob". It leaves out unfinished entries, and has nothing that
 changes the history. `plugins.json` files written before this plugin existed do not list
 `history/*` under `assistant`, so the assistant cannot use it until that is added.
+
+### SettingsManager
+
+What the user can set in the app, in the table `setting` of `app.db`. Only settings that
+are not the default are stored. No plugin can read or change them, so the assistant cannot
+either.
+
+| Setting | Default | |
+|---|---|---|
+| `llm.model` | `auto` | `qwen3.5-2b`, `qwen3.5-4b`, `qwen3.5-9b` (not on Android), or the `id` of a custom model |
+| `llm.custom_models` | none | `{id, name, source, size}`, with a `source` of `{"url": …}` or `{"file": …}` |
+| `llm.context_size` | 4096 | tokens of a prompt and its answer together |
+| `llm.threads` | half of the processor's, 8 at most | |
+| `llm.gpu_layers` | all, if they fit | only for builds with `vulkan` |
+| `transcription.language` | `auto` | `en`, `zh`, `ja`, `ko` or `yue` |
+
+`update` takes a JSON Merge Patch such as `{"llm": {"threads": 4}}`, in which null restores
+a default, and changes nothing if the result is not valid. `reset` restores all. The models
+follow at once: see LLMManager. Where files and plugins are is set in
+[config files](#folders-and-config-files) instead.
 
 ### ActionManager
 
@@ -444,6 +465,15 @@ does not run on the card, the app uses the other. The first start on a card can 
 minute longer, while its driver compiles shaders. `LlmConfig` can set the model and the
 number of layers on the card instead.
 
+When the settings ask for another model, the current request is finished first, and later
+ones wait for the new model. If that one cannot be downloaded or loaded, the one before is
+loaded again, and `models()` says why under `problem`. `download()` then tries once more.
+
+`find_models(link)` lists the models behind a link to a repository, folder or file on
+Hugging Face, to be added to `llm.custom_models`. They have to be public, and one GGUF file
+each. A downloaded one is kept as `added/<id>.gguf` in the models folder; a `file` is used
+where it is. `delete_model(id)` deletes a downloaded one that is not in use.
+
 With `json_schema`, the answer is JSON that follows the schema. The schema becomes a GBNF
 grammar, and only tokens that it allows are generated. Limits on numbers, formats other
 than dates and times, and all but simple patterns are not enforced, so validate the
@@ -501,8 +531,8 @@ Models are downloaded to the models folder and loaded from it: see
 remove_field/merge_upsert/exists/delete/verify/list/search`,
 `action_get/list/search`, `plugin_list`, `plugin_exec`, `plugin_install`,
 `command_propose`, `command_run`, `history_list/search/delete/clear`, `assistant_get/set`,
-`env_list/set/delete`, `secret_set/exists/delete`, `models_download`, `llm_status`,
-`llm_prompt`, `llm_prompt_stream` (streams `{event: "token" | "done" |
+`settings_get/update/reset`, `env_list/set/delete`, `secret_set/exists/delete`, `models_download`, `llm_status`,
+`llm_models`, `llm_find_models`, `llm_delete_model`, `llm_prompt`, `llm_prompt_stream` (streams `{event: "token" | "done" |
 "error"}` over a `Channel`), `transcription_status`, `transcribe` (samples +
 sample rate), `transcribe_wav`. The `doc_*`
 commands take a `namespace` and an optional `scope` (default `namespace`);

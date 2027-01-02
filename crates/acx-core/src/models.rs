@@ -1,13 +1,15 @@
 //! Model files: where they come from, downloading them, and load status.
 
+use std::future::Future;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use futures::StreamExt;
 use serde::{Deserialize, Serialize};
 use reqwest::header::{CONTENT_RANGE, ETAG, RANGE};
 use reqwest::StatusCode;
 use tokio::io::AsyncWriteExt;
+use tokio::sync::futures::Notified;
 use tokio::sync::{watch, Notify};
 
 pub use acx_surface::ModelStatus;
@@ -27,7 +29,7 @@ const STILL_IN_USE: Duration = Duration::from_secs(150);
 
 /// One file a model needs, fetched from `url` into the model directory as
 /// `file_name` when it is not there yet.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ModelFile {
     pub url: String,
     pub file_name: String,
@@ -52,11 +54,42 @@ impl ModelFile {
 }
 
 /// Make sure every file is in `dir`, downloading the missing ones, and return
-/// their paths in the same order. Progress is reported through `status`.
+/// their paths in the same order. Progress is reported through `status`, for all of
+/// them together.
 pub async fn ensure_files(
     files: &[ModelFile],
     dir: &Path,
     status: &watch::Sender<ModelStatus>,
+) -> Result<Vec<PathBuf>> {
+    let never = std::future::pending();
+    ensure_files_until(files, dir, status, never).await.expect("never stopped")
+}
+
+/// Like [`ensure_files`], or `None` if `stop` comes first. A later call goes on with what
+/// has been downloaded by then.
+async fn ensure_files_until(
+    files: &[ModelFile],
+    dir: &Path,
+    status: &watch::Sender<ModelStatus>,
+    stop: impl Future<Output = ()>,
+) -> Option<Result<Vec<PathBuf>>> {
+    let mut partial = None;
+    let result = tokio::select! {
+        result = ensure_all(files, dir, status, &mut partial) => Some(result),
+        () = stop => None,
+    };
+    if let Some(partial) = partial {
+        partial.release().await;
+    }
+    result
+}
+
+/// Leaves what it has of a file in `partial` if it does not get to the end.
+async fn ensure_all(
+    files: &[ModelFile],
+    dir: &Path,
+    status: &watch::Sender<ModelStatus>,
+    partial: &mut Option<Partial>,
 ) -> Result<Vec<PathBuf>> {
     tokio::fs::create_dir_all(dir).await?;
     let client = reqwest::Client::builder()
@@ -65,17 +98,46 @@ pub async fn ensure_files(
         .build()
         .map_err(|e| Error::Download(e.to_string()))?;
     let mut paths = Vec::with_capacity(files.len());
+    let missing = |file: &&ModelFile| !dir.join(&file.file_name).exists();
+    let mut progress = Progress {
+        status,
+        before: 0,
+        after: files.iter().filter(missing).map(|file| file.size).sum(),
+    };
     for file in files {
-        paths.push(ensure_file(&client, file, dir, status).await?);
+        if missing(&file) {
+            progress.after -= file.size;
+        }
+        paths.push(ensure_file(&client, file, dir, &mut progress, partial).await?);
     }
     Ok(paths)
+}
+
+/// Reports how much there is of all files.
+struct Progress<'a> {
+    status: &'a watch::Sender<ModelStatus>,
+    /// Bytes of the files that are done.
+    before: u64,
+    /// About how many bytes the files have that come later.
+    after: u64,
+}
+
+impl Progress<'_> {
+    fn report(&self, file: &ModelFile, partial: &Partial) {
+        self.status.send_replace(ModelStatus::Downloading {
+            file: file.file_name.clone(),
+            downloaded: self.before + partial.downloaded,
+            total: partial.total.map(|total| self.before + total + self.after),
+        });
+    }
 }
 
 async fn ensure_file(
     client: &reqwest::Client,
     file: &ModelFile,
     dir: &Path,
-    status: &watch::Sender<ModelStatus>,
+    progress: &mut Progress<'_>,
+    partial: &mut Option<Partial>,
 ) -> Result<PathBuf> {
     let dest = dir.join(&file.file_name);
     if tokio::fs::try_exists(&dest).await? {
@@ -86,11 +148,11 @@ async fn ensure_file(
     }
     tracing::info!(url = %file.url, dest = %dest.display(), "downloading model file");
 
-    let mut partial = Partial::resume(&dest).await;
+    *partial = Partial::resume(&dest).await;
     let mut failures = 0;
     loop {
         let before = partial.as_ref().map_or(0, |p| p.downloaded);
-        let result = fetch_rest(client, file, &dest, &mut partial, status).await;
+        let result = fetch_rest(client, file, &dest, partial, progress).await;
         let after = partial.as_ref().map_or(0, |p| p.downloaded);
         match result {
             Ok(()) => break,
@@ -108,7 +170,9 @@ async fn ensure_file(
             Err(e) => return Err(e),
         }
     }
-    let Partial { path, file: mut out, .. } = partial.expect("a finished download has a file");
+    let partial = partial.take().expect("a finished download has a file");
+    progress.before += partial.downloaded;
+    let Partial { path, file: mut out, .. } = partial;
     out.flush().await?;
     out.sync_all().await?;
     drop(out);
@@ -126,7 +190,7 @@ async fn ensure_file(
 /// `<name>.<version>.<random>.part`, and becomes that at the end. So an interrupted
 /// download is never mistaken for a complete file, downloads of the same file do not
 /// collide, and a later start can go on with it.
-struct Partial {
+pub(crate) struct Partial {
     path: PathBuf,
     file: tokio::fs::File,
     /// The server's name for this version of the file. Parts of two versions do not fit.
@@ -150,6 +214,30 @@ impl Partial {
             downloaded: 0,
             total,
         })
+    }
+
+    /// Let go of it, for [`Partial::resume`] to find at once.
+    async fn release(mut self) {
+        let _ = self.file.flush().await;
+        let _ = self.file.into_std().await.set_modified(SystemTime::UNIX_EPOCH);
+    }
+
+    /// Remove what there is of `dest`, whatever its age. It must not be being downloaded.
+    #[cfg_attr(not(feature = "llm"), allow(dead_code))]
+    pub async fn discard(dest: &Path) {
+        let (Some(name), Some(parent)) = (dest.file_name(), dest.parent()) else {
+            return;
+        };
+        let prefix = format!("{}.", name.to_string_lossy());
+        let Ok(mut entries) = tokio::fs::read_dir(parent).await else {
+            return;
+        };
+        while let Ok(Some(entry)) = entries.next_entry().await {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if name.starts_with(&prefix) && name.ends_with(".part") {
+                let _ = tokio::fs::remove_file(entry.path()).await;
+            }
+        }
     }
 
     /// What an earlier run of the app left of `dest`, if it is of use. Removes the rest,
@@ -204,7 +292,7 @@ async fn fetch_rest(
     file: &ModelFile,
     dest: &Path,
     partial: &mut Option<Partial>,
-    status: &watch::Sender<ModelStatus>,
+    progress: &Progress<'_>,
 ) -> Result<()> {
     let failed = |e: reqwest::Error| Error::Download(format!("{}: {e}", file.url));
     let get = |from: Option<u64>| {
@@ -246,14 +334,7 @@ async fn fetch_rest(
     }
     let partial = partial.as_mut().expect("made above");
 
-    let report = |partial: &Partial| {
-        status.send_replace(ModelStatus::Downloading {
-            file: file.file_name.clone(),
-            downloaded: partial.downloaded,
-            total: partial.total,
-        });
-    };
-    report(partial);
+    progress.report(file, partial);
     let mut last_report = partial.downloaded;
     let mut body = response.bytes_stream();
     while let Some(chunk) = body.next().await {
@@ -270,7 +351,7 @@ async fn fetch_rest(
         // Report roughly every MiB rather than per chunk.
         if partial.downloaded - last_report >= 1 << 20 {
             last_report = partial.downloaded;
-            report(partial);
+            progress.report(file, partial);
         }
     }
     match partial.total {
@@ -297,37 +378,47 @@ impl Consent {
         }
     }
 
-    /// The user wants the download. Does nothing unless `status` says that it waits for
-    /// this.
-    pub fn give(&self, status: &ModelStatus) {
-        if matches!(status, ModelStatus::NotDownloaded { .. }) {
-            self.given.notify_one();
-        }
+    /// The user wants the download, or another try. Does nothing unless something waits
+    /// for this.
+    pub fn give(&self) {
+        self.given.notify_waiters();
+    }
+
+    /// Resolves when the user wants to try again. Counts from now, not from the first
+    /// poll, so get it before telling the user that they can.
+    pub fn try_again(&self) -> Notified<'_> {
+        self.given.notified()
     }
 
     /// [`ensure_files`], once the user has agreed if they have to and something is missing.
-    /// If it then fails they can try again.
+    /// If it then fails they can try again. `None` if `stop` comes first.
     pub async fn ensure_files(
         &self,
         files: &[ModelFile],
         dir: &Path,
         status: &watch::Sender<ModelStatus>,
-    ) -> Result<Vec<PathBuf>> {
+        stop: impl Future<Output = ()>,
+    ) -> Option<Result<Vec<PathBuf>>> {
+        let mut stop = std::pin::pin!(stop);
         let mut error = None;
         loop {
             let missing = files.iter().filter(|file| !dir.join(&file.file_name).exists());
             let missing: Vec<_> = missing.map(|file| file.size).collect();
             if !self.needed || missing.is_empty() {
-                return ensure_files(files, dir, status).await;
+                return ensure_files_until(files, dir, status, stop).await;
             }
+            let given = self.given.notified();
             status.send_replace(ModelStatus::NotDownloaded {
                 size: missing.into_iter().sum(),
                 error,
             });
-            self.given.notified().await;
+            tokio::select! {
+                () = given => {}
+                () = &mut stop => return None,
+            }
             status.send_replace(ModelStatus::Pending);
-            match ensure_files(files, dir, status).await {
-                Ok(paths) => return Ok(paths),
+            match ensure_files_until(files, dir, status, &mut stop).await? {
+                Ok(paths) => return Some(Ok(paths)),
                 Err(e) => {
                     tracing::error!("{e}");
                     error = Some(e.to_string());
@@ -337,11 +428,13 @@ impl Consent {
     }
 }
 
+pub(crate) const NOT_DOWNLOADED: &str = "it has not been downloaded yet";
+
 /// Fails if a request would wait for a download that the user has not agreed to.
 pub(crate) fn check_downloaded(status: &ModelStatus) -> Result<()> {
     match status {
         ModelStatus::NotDownloaded { .. } => {
-            Err(Error::ModelUnavailable("it has not been downloaded yet".into()))
+            Err(Error::ModelUnavailable(NOT_DOWNLOADED.into()))
         }
         _ => Ok(()),
     }
@@ -481,17 +574,61 @@ mod tests {
         let (status, mut seen) = watch::channel(ModelStatus::Pending);
         let (path, asked) = (dir.path().to_owned(), consent.clone());
         let waiting = tokio::spawn(async move {
-            asked.ensure_files(&[dead], &path, &status).await
+            asked.ensure_files(&[dead], &path, &status, std::future::pending()).await.unwrap()
         });
         let first = ModelStatus::NotDownloaded { size: 20, error: None };
         seen.wait_for(|s| *s == first).await.unwrap();
         assert!(check_downloaded(&first).is_err());
-        consent.give(&first);
+        consent.give();
         let failed = |s: &ModelStatus| matches!(s, ModelStatus::NotDownloaded { error: Some(_), .. });
-        let again = seen.wait_for(failed).await.unwrap().clone();
+        seen.wait_for(failed).await.unwrap();
         // Meanwhile the file comes from elsewhere.
         download(dir.path(), url).await;
-        consent.give(&again);
+        consent.give();
         assert_eq!(waiting.await.unwrap().unwrap(), [dir.path().join("model")]);
+    }
+
+    #[tokio::test]
+    async fn a_stopped_download_goes_on_at_once() {
+        let dir = tempfile::tempdir().unwrap();
+        // Hangs up after 8 bytes, and is then not there for the next try.
+        let (url, starts) = server(&[8, 20], true, "v1").await;
+        let (status, mut seen) = watch::channel(ModelStatus::Pending);
+        let files = [ModelFile::new(url.clone(), "model")];
+        let mut counted = starts.clone();
+        let stop = async {
+            seen.wait_for(|s| matches!(s, ModelStatus::Downloading { .. })).await.unwrap();
+            counted.wait_for(|starts| starts.len() == 1).await.unwrap();
+            tokio::time::sleep(Duration::from_millis(300)).await;
+        };
+        assert!(ensure_files_until(&files, dir.path(), &status, stop).await.is_none());
+        download(dir.path(), url).await;
+        assert_eq!(*starts.borrow(), [0, 8]);
+    }
+
+    #[tokio::test]
+    async fn progress_covers_all_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let (first, _) = server(&[20], true, "v1").await;
+        let (second, _) = server(&[20], true, "v1").await;
+        std::fs::write(dir.path().join("there"), "x").unwrap();
+        let files = [
+            ModelFile::new("", "there").with_size(1000),
+            ModelFile::new(first, "a").with_size(21),
+            ModelFile::new(second, "b").with_size(30),
+        ];
+        let (status, seen) = watch::channel(ModelStatus::Pending);
+        ensure_files(&files, dir.path(), &status).await.unwrap();
+        let last = ModelStatus::Downloading { file: "b".into(), downloaded: 20, total: Some(40) };
+        assert_eq!(*seen.borrow(), last);
+    }
+
+    #[tokio::test]
+    async fn partial_files_can_be_discarded() {
+        let dir = tempfile::tempdir().unwrap();
+        leave(dir.path(), "model.v1.1.part", b"?", 0);
+        leave(dir.path(), "model2.v1.1.part", b"?", 0);
+        Partial::discard(&dir.path().join("model")).await;
+        assert_eq!(files(dir.path()), ["model2.v1.1.part"]);
     }
 }

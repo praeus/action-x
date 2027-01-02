@@ -13,6 +13,7 @@ use tokio::sync::{mpsc, oneshot, watch};
 
 use super::{AudioClip, Transcript, TranscriptionManager};
 use crate::models::{check_downloaded, wait_ready, Consent};
+use crate::settings::Settings;
 use crate::{Error, ModelFile, ModelStatus, Result};
 
 const SERVICE: &str = "transcription";
@@ -51,7 +52,8 @@ impl TranscriberConfig {
             tokens: ModelFile::new(
                 format!("{SENSE_VOICE_REPO}/tokens.txt"),
                 "sense-voice-2024-07-17/tokens.txt",
-            ),
+            )
+            .with_size(316_000),
             language: "auto".into(),
             use_itn: true,
             threads: 2,
@@ -75,10 +77,20 @@ impl LocalTranscriptionManager {
     /// Start the model task: download and load in the background, then serve
     /// requests. Returns immediately; must be called inside a tokio runtime.
     pub fn start(config: TranscriberConfig) -> Self {
+        Self::launch(config, None)
+    }
+
+    /// Like [`LocalTranscriptionManager::start`], with the language that the user has set,
+    /// also when it changes later.
+    pub fn start_with(config: TranscriberConfig, settings: watch::Receiver<Settings>) -> Self {
+        Self::launch(config, Some(settings))
+    }
+
+    fn launch(config: TranscriberConfig, settings: Option<watch::Receiver<Settings>>) -> Self {
         let (status_tx, status) = watch::channel(ModelStatus::Pending);
         let (requests, rx) = mpsc::channel(16);
         let consent = Arc::new(Consent::new(config.ask_before_download));
-        tokio::spawn(run(config, consent.clone(), status_tx, rx));
+        tokio::spawn(run(config, settings, consent.clone(), status_tx, rx));
         Self { requests, status, consent }
     }
 }
@@ -90,7 +102,7 @@ impl TranscriptionManager for LocalTranscriptionManager {
     }
 
     async fn download(&self) -> Result<()> {
-        self.consent.give(&self.status.borrow());
+        self.consent.give();
         Ok(())
     }
 
@@ -113,35 +125,67 @@ impl TranscriptionManager for LocalTranscriptionManager {
 }
 
 async fn run(
-    config: TranscriberConfig,
+    mut config: TranscriberConfig,
+    settings: Option<watch::Receiver<Settings>>,
     consent: Arc<Consent>,
     status: watch::Sender<ModelStatus>,
     mut requests: mpsc::Receiver<Request>,
 ) {
-    let recognizer = match load(&config, &consent, &status).await {
-        Ok(recognizer) => {
-            status.send_replace(ModelStatus::Ready);
-            Ok(Arc::new(recognizer))
-        }
-        Err(e) => {
-            tracing::error!("transcriber failed to load: {e}");
-            status.send_replace(ModelStatus::Failed {
-                error: e.to_string(),
-            });
-            Err(e.to_string())
+    // Resolves once the settings have another language.
+    let changed = |language: String| {
+        let settings = settings.clone();
+        async move {
+            if let Some(mut settings) = settings {
+                let differs = |s: &Settings| s.transcription.language != language;
+                if settings.wait_for(differs).await.is_ok() {
+                    return;
+                }
+            }
+            std::future::pending().await
         }
     };
-    while let Some(Request { clip, reply }) = requests.recv().await {
-        let result = match &recognizer {
+    loop {
+        if let Some(settings) = &settings {
+            config.language = settings.borrow().transcription.language.clone();
+        }
+        let loaded = load(&config, &consent, &status).await;
+        let again = consent.try_again();
+        let recognizer = match loaded {
             Ok(recognizer) => {
-                let recognizer = recognizer.clone();
-                tokio::task::spawn_blocking(move || transcribe(&recognizer, clip))
-                    .await
-                    .unwrap_or_else(|e| Err(Error::Transcription(e.to_string())))
+                status.send_replace(ModelStatus::Ready);
+                Ok(Arc::new(recognizer))
             }
-            Err(e) => Err(Error::ModelUnavailable(e.clone())),
+            Err(e) => {
+                tracing::error!("transcriber failed to load: {e}");
+                let error = e.to_string();
+                status.send_replace(ModelStatus::Failed { error: error.clone() });
+                Err(error)
+            }
         };
-        let _ = reply.send(result);
+        let mut again = std::pin::pin!(again);
+        let mut changed = std::pin::pin!(changed(config.language.clone()));
+        loop {
+            let request = tokio::select! {
+                biased;
+                () = &mut changed => break,
+                () = &mut again, if recognizer.is_err() => break,
+                request = requests.recv() => request,
+            };
+            let Some(Request { clip, reply }) = request else {
+                return;
+            };
+            let result = match &recognizer {
+                Ok(recognizer) => {
+                    let recognizer = recognizer.clone();
+                    tokio::task::spawn_blocking(move || transcribe(&recognizer, clip))
+                        .await
+                        .unwrap_or_else(|e| Err(Error::Transcription(e.to_string())))
+                }
+                Err(e) => Err(Error::ModelUnavailable(e.clone())),
+            };
+            let _ = reply.send(result);
+        }
+        status.send_replace(ModelStatus::Pending);
     }
 }
 
@@ -151,7 +195,9 @@ async fn load(
     status: &watch::Sender<ModelStatus>,
 ) -> Result<OfflineRecognizer> {
     let files = [config.model.clone(), config.tokens.clone()];
-    let paths = consent.ensure_files(&files, &config.model_dir, status).await?;
+    let never = std::future::pending();
+    let paths = consent.ensure_files(&files, &config.model_dir, status, never).await;
+    let paths = paths.expect("never stopped")?;
     status.send_replace(ModelStatus::Loading);
 
     let mut recognizer_config = OfflineRecognizerConfig::default();
