@@ -52,6 +52,8 @@ impl Earlier {
             (None, HistoryState::Answered) => "Your answer",
             (None, _) => "Its result",
         };
+        let is_cut = result.as_ref().is_some_and(|text| text.ends_with(" …"));
+        let what = format!("{what}{}", if is_cut { " (the start of it)" } else { "" });
         let action = entry.plugin.clone().zip(entry.action.clone());
 
         let mut text = format!("The earlier request: {request}");

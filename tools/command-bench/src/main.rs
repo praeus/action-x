@@ -2,14 +2,15 @@
 //! fill) and reports how often a model gets each step right, and how long it takes.
 //! No action is run.
 //!
-//! `cargo run --release -- <model.gguf>... [--new | --check | --reply | --answer | --long] [--old] [--old-search] [--app] [--gpu-layers N] [--threads N] [--limit N]`
+//! `cargo run --release -- <model.gguf>... [--new | --check | --reply | --answer | --answer-new | --long] [--old] [--old-search] [--app] [--gpu-layers N] [--threads N] [--limit N]`
 //!
 //! `--new` uses the requests that the program was not tuned to. `--check` uses those that
 //! try the check of values against the request, `ground.rs`: half leave out something
 //! required, and in the others a good value may use other words than the request.
 //! With `--app` the results also say what the model answered before that check.
 //! `--reply` uses replies to an earlier request, and needs `--app`. So does `--answer`, for
-//! requests that the model should answer itself, and others that look like those; and
+//! requests that the model should answer itself, and others that look like those (the prompts
+//! were tuned to these, and not to `--answer-new`); and
 //! `--long`, for replies to a long text, whose answers are for you to judge.
 //! `--old` leaves out what
 //! the first round did not have: the other search, the check of values against the
@@ -501,6 +502,7 @@ async fn main() {
             "--check" => set = "check",
             "--reply" => set = "reply",
             "--answer" => set = "answer",
+            "--answer-new" => set = "answer-new",
             "--long" => set = "long",
             "--old" => old = true,
             "--app" => app = true,
@@ -511,13 +513,14 @@ async fn main() {
         }
     }
     assert!(!models.is_empty(), "name one or more GGUF files");
-    assert!(app || !matches!(set, "reply" | "answer" | "long"), "--{set} needs --app");
+    assert!(app || !matches!(set, "reply" | "answer" | "answer-new" | "long"), "--{set} needs --app");
 
     let cases: Vec<Case> = serde_json::from_str(match set {
         "new" => include_str!("../requests-new.json"),
         "check" => include_str!("../requests-check.json"),
         "reply" => include_str!("../requests-reply.json"),
         "answer" => include_str!("../requests-answer.json"),
+        "answer-new" => include_str!("../requests-answer-new.json"),
         "long" => include_str!("../requests-long.json"),
         _ => include_str!("../requests.json"),
     })

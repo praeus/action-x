@@ -66,8 +66,8 @@ pub const ANSWER: &str = "answer";
 /// instead.
 pub fn choice(asked: Asked, actions: &[Action]) -> Question {
     let system = "You pick the action that does what the user asks. Reply with its number only. \
-        If no action does it, reply with answer if you can give the user what they want by \
-        just writing it, or with none if something has to be done or looked up.";
+        If no action does it, reply with answer if words are all that the user wants, and you \
+        can give them yourself, or else with none.";
     let mut user = String::from("Actions:\n");
     for (n, action) in actions.iter().enumerate() {
         let spec = &action.spec;
@@ -79,9 +79,8 @@ pub fn choice(asked: Asked, actions: &[Action]) -> Question {
         user.push('\n');
     }
     user += &format!(
-        "{ANSWER}. Write a reply: to a question whose answer you know or can see here, to a \
-        request to explain, translate, summarize or make up something, or to small talk\n\
-        none. No action fits, and writing a reply does not do it\n\n{}",
+        "{ANSWER}. No action is needed: a question, a text to write or small talk\n\
+        none. It needs an action or information that is not here\n\n{}",
         asked.text()
     );
     let numbers = (1..=actions.len()).map(|n| n.to_string());
@@ -90,6 +89,25 @@ pub fn choice(asked: Asked, actions: &[Action]) -> Question {
         .choices(numbers.chain([ANSWER, "none"].map(str::to_owned)))
         .max_tokens(8);
     (user, options)
+}
+
+/// Asks whether the model can answer a request that no action fits: [`ANSWER`] or `none`.
+/// Models that see actions often say `none` to a question that they could answer.
+pub fn can_answer(asked: Asked, today: NaiveDate) -> Question {
+    let system = format!(
+        "You decide whether a request can be met by writing a text, and nothing else. {}\n\
+        Reply with answer if it is a question of general knowledge or about what is written \
+        here, or asks to explain, summarize, translate or make up something, or is small \
+        talk.\n\
+        Reply with none if something has to be done, such as buying, sending or switching \
+        something, or if it takes news or facts about the user that are not written here.",
+        days(today)
+    );
+    let options = GenerateOptions::deterministic()
+        .system(system)
+        .choices([ANSWER, "none"].map(str::to_owned))
+        .max_tokens(8);
+    (asked.text(), options)
 }
 
 /// The most tokens that an answer in words has.

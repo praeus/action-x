@@ -505,8 +505,9 @@ HistoryManager, which `propose` returns. Both record there what came of it.
 1. The LLM writes two to four search queries.
 2. ActionManager searches for those and for the request itself, among the actions that
    the assistant may use. The results are merged by rank, and the best five kept.
-3. The LLM picks one of them, or to answer the request itself, or none. If it answers, it
-   is asked for that in plain text, and this is the end.
+3. The LLM picks one of them, or to answer the request itself, or none. After none, or if
+   nothing was found, it is asked once more whether it can answer. If it answers, it is asked
+   for that in plain text, and this is the end.
 4. The LLM fills in the parameters, following the action's input schema. If it says that
    required ones are missing, it is asked for those that it can fill in. Input that does not satisfy the schema is asked for once more.
 5. Values that share no word with the request were made up. Optional ones are dropped,
@@ -527,7 +528,7 @@ prompts, the search or the model:
 
 ```
 cd tools/command-bench
-cargo run --release -- path/to/model.gguf --app        # and once more with --new, --check, --reply and --answer
+cargo run --release -- path/to/model.gguf --app        # and once more with --new, --check, --reply, --answer and --answer-new
 ```
 
 ### TranscriptionManager

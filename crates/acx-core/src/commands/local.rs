@@ -29,7 +29,8 @@ pub(super) fn id(action: &Action) -> String {
 
 /// Asks the model for search queries, searches the actions with those and with the
 /// request itself, has the model pick one of the best, and then has it fill in the
-/// parameters. The model can also pick to answer the request itself.
+/// parameters. The model can also pick to answer the request itself, and is asked about that
+/// once more if it picks nothing.
 pub struct LocalCommandManager {
     actions: Arc<dyn ActionManager>,
     plugins: Arc<dyn PluginManager>,
@@ -120,17 +121,29 @@ impl LocalCommandManager {
         Ok(found.into_iter().map(|(_, action)| action).collect())
     }
 
-    /// Also asks when there is no action to pick from, as the model may answer.
-    async fn choose(&self, asked: Asked<'_>, mut from: Vec<Action>) -> Result<Choice> {
-        let (prompt, options) = prompts::choice(asked, &from);
-        let answer = self.llm.prompt(&prompt, options).await?;
-        let answer = answer.trim();
-        if answer == prompts::ANSWER {
-            return Ok(Choice::Answer);
+    async fn choose(
+        &self,
+        asked: Asked<'_>,
+        mut from: Vec<Action>,
+        today: NaiveDate,
+    ) -> Result<Choice> {
+        if !from.is_empty() {
+            let (prompt, options) = prompts::choice(asked, &from);
+            let answer = self.llm.prompt(&prompt, options).await?;
+            let answer = answer.trim();
+            if answer == prompts::ANSWER {
+                return Ok(Choice::Answer);
+            }
+            let number = answer.parse::<usize>().ok();
+            if let Some(n) = number.filter(|n| (1..=from.len()).contains(n)) {
+                return Ok(Choice::Action(from.swap_remove(n - 1)));
+            }
         }
-        Ok(match answer.parse::<usize>() {
-            Ok(n) if (1..=from.len()).contains(&n) => Choice::Action(from.swap_remove(n - 1)),
-            _ => Choice::Nothing,
+        let (prompt, options) = prompts::can_answer(asked, today);
+        let answer = self.llm.prompt(&prompt, options).await?;
+        Ok(match answer.trim() == prompts::ANSWER {
+            true => Choice::Answer,
+            false => Choice::Nothing,
         })
     }
 
@@ -256,8 +269,8 @@ impl LocalCommandManager {
             "searched for {texts:?}, found {:?}",
             candidates.iter().map(id).collect::<Vec<_>>()
         );
-        let today = || self.today.unwrap_or_else(|| Local::now().date_naive());
-        let choice = self.choose(asked, candidates).await?;
+        let today = self.today.unwrap_or_else(|| Local::now().date_naive());
+        let choice = self.choose(asked, candidates, today).await?;
         let full = match (&choice, reply_to) {
             (Choice::Nothing, _) | (_, None) => None,
             (choice, Some(entry)) => {
@@ -271,10 +284,10 @@ impl LocalCommandManager {
         };
         match choice {
             Choice::Action(action) => {
-                self.fill(asked, action, today()).await.map(Found::Proposal)
+                self.fill(asked, action, today).await.map(Found::Proposal)
             }
             Choice::Answer => {
-                let (prompt, options) = prompts::answer(asked, today());
+                let (prompt, options) = prompts::answer(asked, today);
                 let text = self.llm.prompt(&prompt, options).await?;
                 Ok(match text.trim() {
                     "" => Found::Nothing,

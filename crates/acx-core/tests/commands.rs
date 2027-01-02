@@ -133,7 +133,7 @@ async fn a_request_becomes_an_action_with_its_input() {
 
 #[tokio::test]
 async fn only_actions_that_the_assistant_may_run_are_offered() {
-    let (commands, llm) = commands(&["docs/*"], &[queries(), json!("none")]).await;
+    let (commands, llm) = commands(&["docs/*"], &[queries(), json!("none"), json!("none")]).await;
     let proposal = commands.propose("Email Karen that I'm late", None).await.unwrap().proposal;
     assert_eq!(proposal, None);
     for (prompt, _) in &*llm.asked.lock().unwrap() {
@@ -169,6 +169,14 @@ async fn a_request_that_takes_no_action_is_answered() {
         let options = &asked[2].1;
         assert!(options.json_schema.is_none() && options.choices.is_empty());
     }
+
+    // It can also say so when asked again.
+    llm.answers.lock().unwrap().extend(
+        [queries().to_string(), "none".into(), "answer".into(), "Madrid.".into()].map(Ok),
+    );
+    let second = commands.propose("And of Spain?", None).await.unwrap();
+    assert_eq!(second.text.as_deref(), Some("Madrid."));
+    llm.asked.lock().unwrap().truncate(3);
 
     // A reply to it brings the answer, whose words are not the user's.
     let input = json!({"to": "Karen", "body": "Paris"});
@@ -262,7 +270,7 @@ async fn an_action_whose_schema_has_no_grammar_is_still_filled_in() {
 async fn an_empty_request_or_an_odd_one_is_no_panic() {
     let (blank, _) = commands(&["gmail/*"], &[]).await;
     assert!(matches!(blank.propose("  ", None).await, Err(Error::InvalidArgument(_))));
-    let (odd, _) = commands(&["gmail/*"], &[json!(["???", "email"]), json!("none")]).await;
+    let (odd, _) = commands(&["gmail/*"], &[json!(["???", "email"]), json!("none"), json!("none")]).await;
     assert_eq!(odd.propose("?!", None).await.unwrap().proposal, None);
 }
 
