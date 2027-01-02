@@ -36,6 +36,8 @@ crates/acx-core/      local implementations (no Tauri dependency); re-exports th
   src/models.rs       model download
   tests/              docs, history, settings, actions, plugins, wasm, llm,
                       transcription, commands and manager tests
+assets/               the app icon as SVG; `bunx tauri icon assets/app-icon.json` makes
+                      the icon files of each platform from it
 wit/plugin.wit        the interfaces between the app and WASM plugins
 plugins/hello/        a sample WASM plugin
 crates/acx-*/         the others are plugins, a crate each (see "Plugin crates")
