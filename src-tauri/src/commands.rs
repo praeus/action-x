@@ -11,6 +11,7 @@ use acx_core::{
     AssistantSettings, AudioClip, Document, FoundModel, GenerateOptions, HistoryEntry, HistoryQuery, ListQuery, LlmModels,
     ModelStatus, Page, PluginInfo, PluginSettings, Scope, SearchHit, Settings, Transcript,
 };
+use base64::prelude::{Engine as _, BASE64_STANDARD};
 use futures::StreamExt;
 use serde::Serialize;
 use serde_json::{json, Map, Value};
@@ -607,8 +608,44 @@ pub async fn transcribe(
         .await
 }
 
+/// Transcribe the 16-bit little-endian samples of one channel, as Base64. Android passes no
+/// plain bytes to commands, and lists of numbers are slow there.
+#[tauri::command]
+pub async fn transcribe_pcm(
+    state: State<'_, AppState>,
+    audio: String,
+    sample_rate: u32,
+) -> Result<Transcript> {
+    let clip = pcm_clip(&audio, sample_rate)?;
+    state.0.transcription().transcribe(clip).await
+}
+
+fn pcm_clip(audio: &str, sample_rate: u32) -> Result<AudioClip> {
+    let bytes = BASE64_STANDARD
+        .decode(audio)
+        .map_err(|e| acx_core::Error::Audio(e.to_string()))?;
+    let samples: Vec<i16> = bytes
+        .chunks_exact(2)
+        .map(|pair| i16::from_le_bytes([pair[0], pair[1]]))
+        .collect();
+    Ok(AudioClip::from_i16(&samples, sample_rate))
+}
+
 /// Transcribe the bytes of a WAV file.
 #[tauri::command]
 pub async fn transcribe_wav(state: State<'_, AppState>, wav: Vec<u8>) -> Result<Transcript> {
     state.0.transcription().transcribe_wav(wav).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn samples_are_read_as_the_page_writes_them() {
+        // See `recorder.test.ts`.
+        let clip = pcm_clip("AAD/fwGA", 16_000).unwrap();
+        assert_eq!(clip.samples, [0.0, 32767.0 / 32768.0, -32767.0 / 32768.0]);
+        assert!(pcm_clip("?", 16_000).is_err());
+    }
 }

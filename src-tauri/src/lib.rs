@@ -109,6 +109,7 @@ pub fn run() {
             commands::llm_prompt_stream,
             commands::transcription_status,
             commands::transcribe,
+            commands::transcribe_pcm,
             commands::transcribe_wav,
         ])
         .run(tauri::generate_context!())

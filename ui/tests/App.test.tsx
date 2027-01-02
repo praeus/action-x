@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, test } from "bun:test";
+import { afterEach, beforeEach, expect, mock, test } from "bun:test";
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
 import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -253,4 +253,59 @@ test("a result is shown as plain text", async () => {
   await screen.findByText("<b id=bad>x</b>");
   screen.getByText("The rest was too long to keep.");
   expect(document.querySelector("#bad")).toBeNull();
+});
+
+/** A microphone that gives two samples. */
+function microphone(getUserMedia: () => Promise<unknown>) {
+  const stop = mock(() => {});
+  class Recorder {
+    state = "inactive";
+    mimeType = "audio/webm";
+    ondataavailable = (_: unknown) => {};
+    onstop = () => {};
+    start = () => (this.state = "recording");
+    stop() {
+      this.state = "inactive";
+      this.ondataavailable({ data: new Blob(["x"]) });
+      this.onstop();
+    }
+  }
+  class Context {
+    close = async () => {};
+    decodeAudioData = async () => ({
+      numberOfChannels: 1,
+      getChannelData: () => new Float32Array([0, 1]),
+    });
+  }
+  Object.assign(globalThis, { MediaRecorder: Recorder, AudioContext: Context });
+  Object.defineProperty(navigator, "mediaDevices", {
+    configurable: true,
+    value: { getUserMedia },
+  });
+  return { stream: { getTracks: () => [{ stop }] }, stop };
+}
+
+test("speech is added to the box and does not run", async () => {
+  const { stream, stop } = microphone(async () => stream);
+  commands.transcribe_pcm = () => ({ text: "my documents", language: "en" });
+  const user = await start();
+  await user.type(screen.getByLabelText("What to do"), "show ");
+  await user.click(screen.getByText("Transcribe"));
+  await user.click(await screen.findByLabelText("Stop recording"));
+  await screen.findByText("Transcribe");
+  expect((screen.getByLabelText("What to do") as HTMLInputElement).value).toBe("show my documents");
+  expect(stop).toHaveBeenCalled();
+  expect(calls).toEqual([["transcribe_pcm", { audio: "AAD/fw==", sampleRate: 16000 }]]);
+  commands.transcribe_pcm = () => ({ text: "", language: null });
+  await user.click(screen.getByText("Transcribe"));
+  await user.click(await screen.findByLabelText("Stop recording"));
+  await screen.findByText("I heard nothing.");
+});
+
+test("it says when the microphone may not be used", async () => {
+  microphone(() => Promise.reject(new DOMException("no", "NotAllowedError")));
+  const user = await start();
+  await user.click(screen.getByText("Transcribe"));
+  await screen.findByText(/may not use the microphone/);
+  screen.getByText("Transcribe");
 });
