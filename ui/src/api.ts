@@ -17,6 +17,7 @@ export interface JsonSchema {
   $ref?: string;
   properties?: Record<string, JsonSchema>;
   required?: string[];
+  additionalProperties?: unknown;
 }
 
 export type Input = Record<string, unknown>;
@@ -229,3 +230,67 @@ export const llmPickModel = () =>
   invoke<{ name: string; file: string; size: number } | null>("llm_pick_model");
 
 export const llmDeleteModel = (id: string) => invoke<boolean>("llm_delete_model", { id });
+
+/** The namespace of the documents that all plugins share. */
+export const GLOBAL = "global";
+
+export interface Document {
+  /** `global`, or the plugin that it belongs to. */
+  namespace: string;
+  name: string;
+  schema: string | null;
+  contents: unknown;
+  /** Unix time in milliseconds. */
+  created_at: number;
+  updated_at: number;
+}
+
+// Whom the page acts for, where the namespace does not matter.
+const PAGE = "page";
+
+/** How Rust is told where a document is. */
+const at = (namespace: string) =>
+  namespace === GLOBAL ? { namespace: PAGE, scope: "global" } : { namespace, scope: "namespace" };
+
+export interface FoundDocument {
+  document: Document;
+  /** Where a search found something, with that between brackets. */
+  snippet?: string;
+}
+
+/** Those of every namespace, the last changed first. With `text`, only the ones that have
+ * its words in their names or contents, the best first. */
+export async function docPage(text: string, limit: number): Promise<Page<FoundDocument>> {
+  if (text.trim()) {
+    const query = { scope: "all", limit };
+    return invoke<Page<FoundDocument>>("doc_search", { namespace: PAGE, text, query });
+  }
+  const query = { scope: "all", limit, sort: [{ key: "updated_at", direction: "desc" }] };
+  const { items, total } = await invoke<Page<Document>>("doc_list", { namespace: PAGE, query });
+  return { items: items.map((document) => ({ document })), total };
+}
+
+export const docGet = (namespace: string, name: string) =>
+  invoke<Document | null>("doc_get", { ...at(namespace), name });
+
+/** Fails if the name is taken. */
+export const docCreate = (
+  namespace: string,
+  name: string,
+  schema: string | null,
+  contents: unknown,
+) => invoke<Document>("doc_create", { ...at(namespace), name, schema, contents });
+
+/** Replace the contents. */
+export const docSet = (namespace: string, name: string, contents: unknown) =>
+  invoke<Document>("doc_set", { ...at(namespace), name, contents });
+
+export const docDelete = (namespace: string, name: string) =>
+  invoke<boolean>("doc_delete", { ...at(namespace), name });
+
+export const schemaList = () => invoke<string[]>("schema_list");
+
+export const schemaGet = (name: string) => invoke<JsonSchema | null>("schema_get", { name });
+
+/** The names of the plugins. */
+export const pluginList = () => invoke<string[]>("plugin_list");

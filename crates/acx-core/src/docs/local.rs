@@ -39,31 +39,47 @@ CREATE TABLE IF NOT EXISTS document (
     UNIQUE (namespace, name)
 );
 CREATE INDEX IF NOT EXISTS document_schema_idx ON document(schema);
+"#;
 
--- Full-text index over every string value in a document's contents, kept in
--- step with `document` by the triggers below. Its rowid is the document's id.
-CREATE VIRTUAL TABLE IF NOT EXISTS document_fts USING fts5(
+const INDEX: &str = r#"
+-- Full-text index over the name of a document and every string value in its contents,
+-- kept in step with `document` by the triggers below. Its rowid is the document's id.
+CREATE VIRTUAL TABLE document_fts USING fts5(
+    name,
     text,
     tokenize = 'unicode61 remove_diacritics 2'
 );
 
-CREATE TRIGGER IF NOT EXISTS document_fts_insert AFTER INSERT ON document BEGIN
-    INSERT INTO document_fts(rowid, text)
-    SELECT new.id, coalesce(group_concat(value, ' '), '')
+CREATE TRIGGER document_fts_insert AFTER INSERT ON document BEGIN
+    INSERT INTO document_fts(rowid, name, text)
+    SELECT new.id, new.name, coalesce(group_concat(value, ' '), '')
     FROM json_tree(new.contents) WHERE type = 'text';
 END;
 
-CREATE TRIGGER IF NOT EXISTS document_fts_update AFTER UPDATE OF contents ON document BEGIN
+CREATE TRIGGER document_fts_update AFTER UPDATE OF contents ON document BEGIN
     DELETE FROM document_fts WHERE rowid = old.id;
-    INSERT INTO document_fts(rowid, text)
-    SELECT new.id, coalesce(group_concat(value, ' '), '')
+    INSERT INTO document_fts(rowid, name, text)
+    SELECT new.id, new.name, coalesce(group_concat(value, ' '), '')
     FROM json_tree(new.contents) WHERE type = 'text';
 END;
 
-CREATE TRIGGER IF NOT EXISTS document_fts_delete AFTER DELETE ON document BEGIN
+CREATE TRIGGER document_fts_delete AFTER DELETE ON document BEGIN
     DELETE FROM document_fts WHERE rowid = old.id;
 END;
+
+INSERT INTO document_fts(rowid, name, text)
+SELECT id, name, (SELECT coalesce(group_concat(value, ' '), '')
+                  FROM json_tree(contents) WHERE type = 'text')
+FROM document;
 "#;
+
+/// The index of versions that did not cover names.
+const DROP_INDEX: &str = "
+DROP TRIGGER IF EXISTS document_fts_insert;
+DROP TRIGGER IF EXISTS document_fts_update;
+DROP TRIGGER IF EXISTS document_fts_delete;
+DROP TABLE IF EXISTS document_fts;
+";
 
 const DOCUMENT_COLUMNS: &str =
     "d.namespace, d.name, d.schema, d.contents, d.created_at, d.updated_at";
@@ -94,6 +110,7 @@ impl LocalDocManager {
 
     async fn init((db, conn): (Database, Connection)) -> Result<Self> {
         conn.execute_batch(MIGRATION).await?;
+        build_index(&conn).await?;
         Ok(Self {
             conn: Mutex::new(conn),
             validators: RwLock::new(HashMap::new()),
@@ -458,7 +475,7 @@ impl DocManager for LocalDocManager {
 
         let select = format!(
             "SELECT {DOCUMENT_COLUMNS}, bm25(document_fts) AS rank,
-                    snippet(document_fts, 0, '[', ']', '…', 16)
+                    snippet(document_fts, 1, '[', ']', '…', 16)
              {from} {} ORDER BY {order} LIMIT {limit} OFFSET {}",
             sql.where_, query.offset
         );
@@ -478,6 +495,25 @@ impl DocManager for LocalDocManager {
             limit,
         })
     }
+}
+
+/// Make the full-text index, unless it is there and covers names.
+async fn build_index(conn: &Connection) -> Result<()> {
+    let tx = conn
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .await?;
+    let covers_names = count(
+        &tx,
+        "SELECT count(*) FROM pragma_table_info('document_fts') WHERE name = 'name'",
+        Vec::new(),
+    )
+    .await?;
+    if covers_names == 0 {
+        tx.execute_batch(DROP_INDEX).await?;
+        tx.execute_batch(INDEX).await?;
+    }
+    tx.commit().await?;
+    Ok(())
 }
 
 /// A WHERE clause and its bound parameters, built up from a [`ListQuery`].

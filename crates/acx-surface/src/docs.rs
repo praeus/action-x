@@ -338,8 +338,8 @@ pub trait DocManager: Send + Sync {
 
     /// The documents that `query.scope` covers for a caller in `namespace`.
     async fn list(&self, namespace: &str, query: &ListQuery) -> Result<Page<Document>>;
-    /// Full-text search (FTS5) over every string value in the documents that
-    /// `query.scope` covers for a caller in `namespace`. Each whitespace
+    /// Full-text search (FTS5) over the names and every string value of the documents
+    /// that `query.scope` covers for a caller in `namespace`. Each whitespace
     /// separated word must appear; the last one matches as a prefix, so it
     /// works for search-as-you-type.
     async fn search(

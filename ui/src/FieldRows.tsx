@@ -40,15 +40,18 @@ export function FieldRows({ fields, texts, mark, onChange }: RowsProps) {
 }
 
 interface EntryProps {
+  /** For a label elsewhere. */
+  id?: string;
   field: Field;
   text: string;
   onChange: (name: string, text: string) => void;
 }
 
-function Entry({ field: { name, control, required }, text, onChange }: EntryProps) {
+export function Entry({ id, field: { name, control, required }, text, onChange }: EntryProps) {
   // The size that suits the proposed text. Typing does not change it.
   const rows = useRef(control.kind === "json" ? 3 : text.length > 60 ? 4 : 1);
   const common = {
+    id,
     value: text,
     required,
     onChange: (event: { target: { value: string } }) => onChange(name, event.target.value),
