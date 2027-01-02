@@ -74,37 +74,6 @@ struct Set {
     contents: Value,
 }
 
-/// One field of a document.
-#[derive(Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-struct Field {
-    #[serde(default)]
-    scope: Scope,
-    /// Only for the assistant: the namespace of the document, instead of the global
-    /// one.
-    #[serde(default)]
-    namespace: Option<String>,
-    name: String,
-    /// JSON Pointer (`/address/city`) or dotted path (`address.city`).
-    path: String,
-}
-
-#[derive(Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-struct SetField {
-    #[serde(default)]
-    scope: Scope,
-    /// Only for the assistant: the namespace of the document, instead of the global
-    /// one.
-    #[serde(default)]
-    namespace: Option<String>,
-    name: String,
-    /// JSON Pointer (`/address/city`) or dotted path (`address.city`). For an
-    /// array the last segment may be an index, or `-` to append.
-    path: String,
-    value: Value,
-}
-
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct MergeUpsert {
@@ -234,22 +203,6 @@ impl Plugin for DocPlugin {
                     "Replace the whole contents of a document",
                     &["replace a document"],
                 ),
-                action_returning::<Field, Option<Value>>(
-                    "get_field",
-                    "Get one field of a document, or null if it is absent",
-                    &["read a field of a document"],
-                )
-                .read_only(),
-                action_returning::<SetField, Document>(
-                    "set_field",
-                    "Set one field of a document",
-                    &["change a field of a document"],
-                ),
-                action_returning::<Field, Document>(
-                    "remove_field",
-                    "Remove one field of a document",
-                    &["remove a field from a document"],
-                ),
                 action_returning::<MergeUpsert, Document>(
                     "merge_upsert",
                     "Merge changes into a document, creating it if it is absent",
@@ -336,28 +289,6 @@ impl Plugin for DocPlugin {
                 let (namespace, scope) = place(ctx, p.scope, &p.namespace)?;
                 let document = docs
                     .set_contents(namespace, scope, &p.name, p.contents)
-                    .await?;
-                serde_json::to_value(document)
-            }
-            "get_field" => {
-                let p: Field = parse_input(input)?;
-                let (namespace, scope) = place(ctx, p.scope, &p.namespace)?;
-                let value = docs.get_field(namespace, scope, &p.name, &p.path).await?;
-                serde_json::to_value(value)
-            }
-            "set_field" => {
-                let p: SetField = parse_input(input)?;
-                let (namespace, scope) = place(ctx, p.scope, &p.namespace)?;
-                let document = docs
-                    .set_field(namespace, scope, &p.name, &p.path, p.value)
-                    .await?;
-                serde_json::to_value(document)
-            }
-            "remove_field" => {
-                let p: Field = parse_input(input)?;
-                let (namespace, scope) = place(ctx, p.scope, &p.namespace)?;
-                let document = docs
-                    .remove_field(namespace, scope, &p.name, &p.path)
                     .await?;
                 serde_json::to_value(document)
             }

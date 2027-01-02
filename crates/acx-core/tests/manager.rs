@@ -41,7 +41,7 @@ async fn documents_work_through_the_manager() {
         .create_in("todos", Scope::Namespace, Some("todo"), json!({"title": "write tests", "done": false}))
         .await
         .unwrap();
-    docs.set_field("todos", Scope::Namespace, &todo.name, "/done", json!(true)).await.unwrap();
+    docs.merge_upsert("todos", Scope::Namespace, &todo.name, None, json!({"done": true})).await.unwrap();
     assert!(docs.exists("todos", Scope::Namespace, &todo.name).await.unwrap());
     let hits = docs.search("todos", "tests", &ListQuery::new()).await.unwrap();
     assert_eq!(hits.items[0].document.contents["done"], json!(true));

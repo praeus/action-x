@@ -6,8 +6,10 @@
 //! once, serializes access to it, and lets all requests share one context.
 //!
 //! When the settings ask for another model, the task finishes the current request, frees
-//! the model and loads the other one. If that fails it goes back to the one before.
+//! the model and loads the other one. If that fails it goes back to the one before. Once it
+//! works, the files of the models that are not chosen are deleted: see [`Tidy`].
 
+use std::collections::HashSet;
 use std::future::Future;
 use std::num::NonZeroU32;
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -274,14 +276,23 @@ impl LLMManager for LocalLLMManager {
         if !path.starts_with(&self.config.model_dir) {
             return Ok(false);
         }
-        Partial::discard(&path).await;
-        match tokio::fs::remove_file(path).await {
-            Ok(()) => Ok(true),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
-            Err(e) => Err(e.into()),
-        }
+        delete_file(&path).await
     }
 }
+
+/// Delete a model and what there is of an unfinished download. Returns whether it was there.
+async fn delete_file(path: &Path) -> Result<bool> {
+    Partial::discard(path).await;
+    match tokio::fs::remove_file(path).await {
+        Ok(()) => Ok(true),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e.into()),
+    }
+}
+
+/// The folder in the models folder for those that the user added: downloads, and on Android
+/// copies of files.
+const ADDED: &str = "added";
 
 /// A model that the user can choose.
 struct Choice {
@@ -325,7 +336,7 @@ fn choices(settings: &LlmSettings) -> Vec<Choice> {
         source: match &model.source {
             ModelSource::File(path) => Source::File(path.clone()),
             ModelSource::Url(url) => {
-                let file = ModelFile::new(url, format!("added/{}.gguf", model.id));
+                let file = ModelFile::new(url, format!("{ADDED}/{}.gguf", model.id));
                 Source::Download(file.with_size(model.size.unwrap_or(0)))
             }
         },
@@ -381,6 +392,96 @@ impl Plan {
     }
 }
 
+/// Deletes the models that the user does not want any more, which can be gigabytes. A file
+/// that was not downloaded or copied by the app is never touched.
+struct Tidy {
+    model_dir: PathBuf,
+    /// What there was to choose from the last time.
+    known: Vec<Choice>,
+    /// Files that were loaded since the app started.
+    used: HashSet<PathBuf>,
+}
+
+impl Tidy {
+    /// Also deletes what is left of added models that are not in the settings any more: the
+    /// app may have been closed before it got to that.
+    async fn start(model_dir: &Path, settings: &LlmSettings) -> Self {
+        let known = choices(settings);
+        let added = model_dir.join(ADDED);
+        let listed: Vec<_> = known.iter().map(|choice| choice.source.path(model_dir)).collect();
+        let belongs = |path: &Path| {
+            let name = path.file_name().unwrap_or_default().to_string_lossy();
+            listed.iter().any(|file| {
+                let file = file.file_name().unwrap_or_default().to_string_lossy();
+                // `model.gguf.<version>.<random>.part`
+                let rest = name.strip_prefix(&*file);
+                rest.is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
+            })
+        };
+        if let Ok(mut entries) = tokio::fs::read_dir(&added).await {
+            while let Ok(Some(entry)) = entries.next_entry().await {
+                let path = entry.path();
+                let model = path.extension().is_some_and(|e| ["gguf", "part", "tmp"].iter().any(|x| e == *x));
+                if model && !belongs(&path) {
+                    tracing::info!("deleting {}, which is not in the settings", path.display());
+                    if let Err(e) = tokio::fs::remove_file(&path).await {
+                        tracing::warn!("cannot delete {}: {e}", path.display());
+                    }
+                }
+            }
+        }
+        Self { model_dir: model_dir.to_owned(), known, used: HashSet::new() }
+    }
+
+    fn used(&mut self, plan: &Plan) {
+        if let Some(Wanted { source: Some(source), .. }) = &plan.model {
+            self.used.insert(source.path(&self.model_dir));
+        }
+    }
+
+    /// To be called when the model that `settings` ask for works.
+    async fn run(&mut self, settings: &LlmSettings) {
+        let now = choices(settings);
+        let path = |choice: &Choice| choice.source.path(&self.model_dir);
+        let wanted = |choice: &&Choice| match settings.model.as_str() {
+            // Which of them is used depends on how full the graphics card is.
+            LlmSettings::AUTO_MODEL => [LARGE_MODEL, DEFAULT_MODEL].contains(&choice.id.as_str()),
+            id => choice.id == id,
+        };
+        // The same file can be written in several ways.
+        let real = |path: PathBuf| std::fs::canonicalize(&path).unwrap_or(path);
+        let keep: HashSet<_> = now.iter().filter(wanted).map(path).map(real).collect();
+        let listed: HashSet<_> = now.iter().map(path).collect();
+        let mut unwanted = HashSet::new();
+        for choice in self.known.iter().chain(&now) {
+            let path = path(choice);
+            let ours = match choice.source {
+                Source::Download(_) => true,
+                // A copy that was just added has yet to be chosen.
+                Source::File(_) => {
+                    path.starts_with(self.model_dir.join(ADDED))
+                        && (self.used.contains(&path) || !listed.contains(&path))
+                }
+            };
+            if ours && !keep.contains(&real(path.clone())) {
+                unwanted.insert(path);
+            }
+        }
+        self.known = now;
+        for path in unwanted {
+            match delete_file(&path).await {
+                Ok(true) => tracing::info!("deleted {}, which is not used any more", path.display()),
+                Ok(false) => {}
+                Err(e) => {
+                    tracing::warn!("cannot delete {}: {e}", path.display());
+                    continue;
+                }
+            }
+            self.used.remove(&path);
+        }
+    }
+}
+
 /// How an attempt to open a model ended.
 enum Opened {
     Model(LlamaModel),
@@ -419,6 +520,14 @@ impl Task {
     async fn run(self, mut requests: mpsc::Receiver<Request>) {
         // The last one that could be loaded.
         let mut worked: Option<Plan> = None;
+        // A model that the program itself asks for says nothing about the others.
+        let mut tidy = match &self.settings {
+            Some(settings) if self.config.model.is_none() => {
+                let settings = settings.borrow().llm.clone();
+                Some(Tidy::start(&self.config.model_dir, &settings).await)
+            }
+            _ => None,
+        };
         'plans: loop {
             let plan = self.plan();
             self.in_use.send_replace(InUse::default());
@@ -447,6 +556,10 @@ impl Task {
             let goes_on = match loaded {
                 Some((model, attempt)) => {
                     worked = Some(attempt.clone());
+                    if let Some(tidy) = &mut tidy {
+                        tidy.used(&attempt);
+                    }
+                    let tidy = tidy.as_mut().filter(|_| problem.is_none());
                     let again = async {
                         match problem {
                             Some(_) => again.await,
@@ -454,7 +567,7 @@ impl Task {
                         }
                     };
                     self.status.send_replace(ModelStatus::Ready);
-                    self.serve(model, attempt.config, &plan, again, &mut requests).await
+                    self.serve(model, attempt.config, &plan, again, tidy, &mut requests).await
                 }
                 None => {
                     let error = problem.unwrap_or_default();
@@ -468,20 +581,39 @@ impl Task {
         }
     }
 
+    /// Tidies up now, and whenever the settings change without asking for something else than
+    /// `plan`. Never resolves.
+    async fn keep_tidy(&self, plan: &Plan, tidy: Option<&mut Tidy>) {
+        if let (Some(tidy), Some(mut settings)) = (tidy, self.settings.clone()) {
+            loop {
+                let llm = settings.borrow_and_update().llm.clone();
+                if Plan::new(&self.config, Some(&llm)) == *plan {
+                    tidy.run(&llm).await;
+                }
+                if settings.changed().await.is_err() {
+                    break;
+                }
+            }
+        }
+        std::future::pending().await
+    }
+
     /// Run requests until `again` or the settings ask for another model, and free this one.
-    /// Returns false if no more can come.
+    /// Meanwhile `tidy` deletes the others. Returns false if no more requests can come.
     async fn serve(
         &self,
         model: LlamaModel,
         config: LlmConfig,
         plan: &Plan,
         again: impl Future<Output = ()>,
+        tidy: Option<&mut Tidy>,
         requests: &mut mpsc::Receiver<Request>,
     ) -> bool {
         let (next, queue) = mpsc::channel(1);
         let served = tokio::task::spawn_blocking(move || serve(&model, &config, queue));
         let mut again = std::pin::pin!(again);
         let mut outdated = std::pin::pin!(self.outdated(plan));
+        let mut tidy = std::pin::pin!(self.keep_tidy(plan, tidy));
         let goes_on = loop {
             let request = async {
                 let place = next.reserve().await.ok()?;
@@ -491,6 +623,7 @@ impl Task {
                 biased;
                 () = &mut outdated => break true,
                 () = &mut again => break true,
+                () = &mut tidy => {}
                 request = request => match request {
                     Some((place, request)) => place.send(request),
                     None => break false,

@@ -187,3 +187,125 @@ async fn models_are_listed_and_deleted() {
     t.choose("remote").await;
     t.until_ready("remote").await;
 }
+
+/// Waits until the files in the models folder are these, with `/` in their paths.
+async fn until_files(t: &Setup, expected: &[&str]) {
+    let models = t.dir.path().join("models");
+    let mut files = Vec::new();
+    for _ in 0..500 {
+        files.clear();
+        for folder in ["", "added/"] {
+            for entry in std::fs::read_dir(models.join(folder)).into_iter().flatten().flatten() {
+                if entry.path().is_file() {
+                    files.push(format!("{folder}{}", entry.file_name().to_string_lossy()));
+                }
+            }
+        }
+        files.sort();
+        if files == expected {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    panic!("expected {expected:?}, found {files:?}");
+}
+
+const SMALL: &str = "Qwen3.5-2B-Q4_K_M.gguf";
+const MIDDLE: &str = "Qwen3.5-4B-Q4_K_M.gguf";
+
+#[tokio::test]
+async fn only_the_chosen_model_is_kept() {
+    let t = setup("a", false).await;
+    t.until_ready("a").await;
+    let models = t.dir.path().join("models");
+    for file in [SMALL, MIDDLE, "added/remote.gguf", "speech.onnx"] {
+        downloaded(&models.join(file));
+    }
+    std::fs::write(models.join("Qwen3.5-9B-Q4_K_M.gguf.v1.1.part"), "?").unwrap();
+
+    // Nothing is deleted for a model that does not work.
+    t.choose("broken").await;
+    t.until("broken", |s, _, problem| s.is_ready() && problem.is_some()).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(models.join(SMALL).exists());
+
+    t.choose("qwen3.5-4b").await;
+    t.until_ready("qwen3.5-4b").await;
+    until_files(&t, &[MIDDLE, "speech.onnx"]).await;
+    downloaded(&models.join("added/remote.gguf"));
+    t.choose("remote").await;
+    t.until_ready("remote").await;
+    until_files(&t, &["added/remote.gguf", "speech.onnx"]).await;
+    // The user's own files stay.
+    t.choose("b").await;
+    t.until_ready("b").await;
+    until_files(&t, &["speech.onnx"]).await;
+    assert!(t.dir.path().join("a.gguf").exists() && t.dir.path().join("b.gguf").exists());
+}
+
+#[tokio::test]
+async fn a_copied_model_is_kept_until_it_was_used_or_forgotten() {
+    let t = setup("a", false).await;
+    t.until_ready("a").await;
+    let models = t.dir.path().join("models");
+    let copy = |id: &str| {
+        let path = models.join(format!("added/{id}.gguf"));
+        downloaded(&path);
+        json!({"id": id, "name": id, "source": {"file": path}})
+    };
+    let b = t.settings.get().await.unwrap().llm.custom_models[1].clone();
+    let (one, two) = (copy("one"), copy("two"));
+    t.update(json!({"custom_models": [b, one, two]})).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    until_files(&t, &["added/one.gguf", "added/two.gguf"]).await;
+    t.choose("one").await;
+    t.until_ready("one").await;
+    t.choose("b").await;
+    t.until_ready("b").await;
+    until_files(&t, &["added/two.gguf"]).await;
+    // Taken off the list, without a change of the chosen model.
+    t.update(json!({"custom_models": [b]})).await;
+    until_files(&t, &[]).await;
+}
+
+#[tokio::test]
+async fn a_reset_deletes_the_added_models() {
+    let t = setup("remote", false).await;
+    let models = t.dir.path().join("models");
+    // Either of these can be the automatic choice.
+    let own = if cfg!(target_os = "android") { SMALL } else { MIDDLE };
+    downloaded(&models.join("added/remote.gguf"));
+    t.llm.download().await.unwrap();
+    t.choose("a").await;
+    t.choose("remote").await;
+    t.until_ready("remote").await;
+    downloaded(&models.join(own));
+    t.settings.update(json!({"llm": {"gpu_layers": 0}})).await.unwrap();
+    until_files(&t, &["added/remote.gguf"]).await;
+    downloaded(&models.join(own));
+    t.settings.reset().await.unwrap();
+    t.until("reset", |s, id, _| s.is_ready() && id != Some("remote")).await;
+    until_files(&t, &[own]).await;
+}
+
+#[tokio::test]
+async fn forgotten_models_are_deleted_at_the_start() {
+    let dir = tempfile::tempdir().unwrap();
+    for file in ["added/old.gguf", "added/old.gguf.v1.1.part", "added/new.gguf.v1.1.part", "added/notes.txt"] {
+        downloaded(&dir.path().join("models").join(file));
+    }
+    let a = dir.path().join("a.gguf");
+    downloaded(&a);
+    let settings = LocalSettingsManager::open_in_memory().await.unwrap();
+    let models = json!([
+        {"id": "a", "name": "a", "source": {"file": a}},
+        {"id": "new", "name": "new", "source": {"url": "https://127.0.0.1:9/x"}},
+    ]);
+    // `new` cannot be downloaded, so only the start can have deleted anything.
+    settings.update(json!({"llm": {"model": "new", "custom_models": models}})).await.unwrap();
+    let mut config = LlmConfig::new(dir.path().join("models"));
+    config.ask_before_download = true;
+    let llm = LocalLLMManager::start_with(config, settings.subscribe());
+    let t = Setup { settings, llm, dir };
+    until_files(&t, &["added/new.gguf.v1.1.part", "added/notes.txt"]).await;
+}

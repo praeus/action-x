@@ -1,7 +1,7 @@
 //! Tauri commands: a thin layer over the [`acx_core::Manager`] traits.
 //!
-//! Arguments arrive camelCased from JavaScript (`invoke("doc_get_field",
-//! { namespace, name, path })`); errors are `{ kind, message, details }` objects.
+//! Arguments arrive camelCased from JavaScript (`invoke("doc_get",
+//! { namespace, name })`); errors are `{ kind, message, details }` objects.
 
 use std::path::PathBuf;
 
@@ -100,52 +100,6 @@ pub async fn doc_set(
         .0
         .docs()
         .set_contents(&namespace, scope.unwrap_or_default(), &name, contents)
-        .await
-}
-
-#[tauri::command]
-pub async fn doc_get_field(
-    state: State<'_, AppState>,
-    namespace: String,
-    scope: Option<Scope>,
-    name: String,
-    path: String,
-) -> Result<Option<Value>> {
-    state
-        .0
-        .docs()
-        .get_field(&namespace, scope.unwrap_or_default(), &name, &path)
-        .await
-}
-
-#[tauri::command]
-pub async fn doc_set_field(
-    state: State<'_, AppState>,
-    namespace: String,
-    scope: Option<Scope>,
-    name: String,
-    path: String,
-    value: Value,
-) -> Result<Document> {
-    state
-        .0
-        .docs()
-        .set_field(&namespace, scope.unwrap_or_default(), &name, &path, value)
-        .await
-}
-
-#[tauri::command]
-pub async fn doc_remove_field(
-    state: State<'_, AppState>,
-    namespace: String,
-    scope: Option<Scope>,
-    name: String,
-    path: String,
-) -> Result<Document> {
-    state
-        .0
-        .docs()
-        .remove_field(&namespace, scope.unwrap_or_default(), &name, &path)
         .await
 }
 
