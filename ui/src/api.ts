@@ -25,8 +25,12 @@ export interface Action {
   namespace: string;
   name: string;
   description: string;
+  /** Sample wordings that ask for it. */
+  phrases: string[];
   read_only: boolean;
   input_schema: JsonSchema;
+  /** Null if it gives no result. */
+  output_schema: unknown;
 }
 
 export interface Proposal {
@@ -84,6 +88,18 @@ export const commandRun = (entry: number, input: Input, confirmed: boolean) =>
 
 export const actionGet = (namespace: string, name: string) =>
   invoke<Action | null>("action_get", { namespace, name });
+
+/** All of them, by plugin and name. */
+export async function actionList(): Promise<Action[]> {
+  // The most that Rust returns at once.
+  const query = { limit: 1000, sort: [{ key: "namespace" }, { key: "name" }] };
+  return (await invoke<Page<Action>>("action_list", { query })).items;
+}
+
+/** Run an action for its own plugin, without the limits of the assistant. It is not added to
+ * the history. */
+export const pluginExec = (plugin: string, action: string, input: Input) =>
+  invoke<unknown>("plugin_exec", { plugin, action, input });
 
 export type HistoryState =
   | "finding"

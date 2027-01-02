@@ -43,7 +43,7 @@ crates/acx-testing/   runs a plugin as the app would, for the tests of those cra
 src-tauri/            the Tauri app: starts LocalManager, exposes it as commands
   gen/android/        generated Android project (`tauri android init`)
 ui/                   the frontend (TypeScript and React, built with Vite): requests,
-                      the history and the settings; src/api.ts has the commands
+                      the history, the actions and the settings; src/api.ts has the commands
 tools/command-bench/  measures how well a model turns requests into actions
 ```
 
@@ -564,6 +564,10 @@ runs any action, and `command_run` one that the assistant proposed, with its lim
 Errors are `{kind, message, details}`. The page turns them into sentences
 (`ui/src/messages.ts`). For `host_not_allowed`, `details` has the `caller` and the `host`, and
 the page offers to add the host to the `allowed_hosts` of the assistant.
+
+The Actions page (`ui/src/ActionsPage.tsx`) lists every action and runs one by hand with
+`plugin_exec`: for the action's own plugin, without the limits of the assistant, and without
+adding it to the history.
 
 ```js
 import { Channel, invoke } from "@tauri-apps/api/core";

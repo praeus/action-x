@@ -43,7 +43,7 @@ function answer(readOnly: boolean, input = {}, missing: string[] = []): Answer {
     required: ["name"],
     properties: { name: { type: "string" }, limit: { type: "integer" } },
   };
-  const action = { namespace: "docs", name: "act", description: "Act on it", input_schema };
+  const action = { namespace: "docs", name: "act", description: "Act on it", phrases: [], input_schema, output_schema: null };
   const proposal = { action: { ...action, read_only: readOnly }, input, missing, from_result: [] };
   return { entry: 7, proposal, text: null };
 }

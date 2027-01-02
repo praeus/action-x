@@ -15,6 +15,7 @@ export interface Field {
   name: string;
   note: string;
   control: Control;
+  required: boolean;
   /** Required, but the request does not give it. */
   missing: boolean;
   /** Not among the settings that are folded away. */
@@ -61,8 +62,8 @@ function controlOf(schema: JsonSchema): Control {
   }
 }
 
-/** The parameters of a proposed action, the required ones first. */
-export function fieldsOf({ action, input, missing }: Proposal): Field[] {
+/** The parameters of an action, the required ones first. */
+export function fieldsOf({ action, input, missing }: Omit<Proposal, "from_result">): Field[] {
   const root = action.input_schema;
   const properties = root.properties ?? {};
   const required = root.required ?? [];
@@ -74,6 +75,7 @@ export function fieldsOf({ action, input, missing }: Proposal): Field[] {
       name,
       note: properties[name]?.description ?? "",
       control,
+      required: required.includes(name),
       missing: missing.includes(name),
       // Models leave out settings such as `private`, so show those that are easy to check:
       // the ones with a few choices.
