@@ -556,6 +556,56 @@ async fn search_index_follows_updates_and_deletes() {
     );
 }
 
+#[tokio::test]
+async fn search_finds_names_too() {
+    let db = db_with_notes().await;
+    db.create(NS, Namespace, "shopping-list", None, json!({"body": "soap"}))
+        .await
+        .unwrap();
+    // A word of the name with one of the contents.
+    let page = db.search(NS, "soap shop", &ListQuery::new()).await.unwrap();
+    assert_eq!(ids(&page.items, |h| &h.document.name), ["shopping-list"]);
+    assert_eq!(page.items[0].snippet, "[soap]");
+}
+
+#[tokio::test]
+async fn an_index_without_names_is_built_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("app.db");
+    let db = LocalDocManager::open(&path).await.unwrap();
+    for (name, contents) in [("plan", json!({"body": "soap"})), ("numbers", json!([1, 2]))] {
+        db.create(NS, Namespace, name, None, contents).await.unwrap();
+    }
+    drop(db);
+    {
+        // As earlier versions made it.
+        let old = libsql::Builder::new_local(&path).build().await.unwrap();
+        old.connect()
+            .unwrap()
+            .execute_batch(
+                "DROP TRIGGER document_fts_insert;
+                 DROP TRIGGER document_fts_update;
+                 DROP TRIGGER document_fts_delete;
+                 DROP TABLE document_fts;
+                 CREATE VIRTUAL TABLE document_fts USING fts5(text);
+                 CREATE TRIGGER document_fts_insert AFTER INSERT ON document BEGIN
+                     INSERT INTO document_fts(rowid, text) VALUES (new.id, '');
+                 END;
+                 INSERT INTO document_fts(rowid, text) SELECT id, 'soap' FROM document;",
+            )
+            .await
+            .unwrap();
+    }
+    // The second time, there is nothing to do.
+    for _ in 0..2 {
+        let db = LocalDocManager::open(&path).await.unwrap();
+        for (text, found) in [("plan", "plan"), ("soap", "plan"), ("numbers", "numbers")] {
+            let page = db.search(NS, text, &ListQuery::new()).await.unwrap();
+            assert_eq!(ids(&page.items, |h| &h.document.name), [found]);
+        }
+    }
+}
+
 // ----- persistence and concurrency ---------------------------------------------------
 
 #[tokio::test]

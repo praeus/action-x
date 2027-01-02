@@ -25,8 +25,8 @@ export interface Field {
 /** The text of each field, by name. */
 export type Texts = Record<string, string>;
 
-/** Follow a reference into the definitions of the action's schema. */
-function resolve(schema: JsonSchema | undefined, root: JsonSchema): JsonSchema {
+/** Follow a reference into the definitions of the schema. */
+export function resolve(schema: JsonSchema | undefined, root: JsonSchema): JsonSchema {
   let at: unknown = schema;
   for (let n = 0; n < 8; n++) {
     const ref = (at as JsonSchema | undefined)?.$ref;
@@ -44,7 +44,8 @@ function choices(schema: JsonSchema): unknown[] | undefined {
   return consts?.every((c) => c !== undefined) ? consts : undefined;
 }
 
-function controlOf(schema: JsonSchema): Control {
+/** How a value of this schema is entered. */
+export function controlOf(schema: JsonSchema): Control {
   const types = [schema.type ?? []].flat().filter((type) => type !== "null");
   const options = choices(schema);
   if (options) return { kind: "choice", options, labels: options.map(String) };
@@ -89,7 +90,7 @@ export function textsOf(fields: Field[], input: Input): Texts {
   return Object.fromEntries(texts);
 }
 
-function textOf(control: Control, value: unknown): string {
+export function textOf(control: Control, value: unknown): string {
   if (control.kind === "choice") {
     const chosen = control.options.indexOf(value);
     return chosen < 0 ? "" : String(chosen);
@@ -110,7 +111,7 @@ export function inputOf(fields: Field[], texts: Texts): Input {
   return input;
 }
 
-function valueOf(name: string, control: Control, text: string): unknown {
+export function valueOf(name: string, control: Control, text: string): unknown {
   if (text === "") return undefined;
   switch (control.kind) {
     case "choice":

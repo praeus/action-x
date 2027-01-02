@@ -14,6 +14,7 @@ import {
   type Settings,
   type SettingsPatch,
 } from "./api";
+import { Confirmed } from "./Confirmed";
 import { modelError } from "./format";
 import { ModelButton } from "./ModelButton";
 import { readableError } from "./messages";
@@ -359,35 +360,3 @@ function AssistantForm({ assistant, onSave }: AssistantProps) {
     </form>
   );
 }
-
-interface ConfirmedProps {
-  label: string;
-  question: string;
-  onConfirm: () => void;
-}
-
-/** A button that asks before it does something that cannot be undone. */
-function Confirmed({ label, question, onConfirm }: ConfirmedProps) {
-  const [asking, setAsking] = useState(false);
-  if (!asking) return <button onClick={() => setAsking(true)}>{label}</button>;
-  return (
-    <div role="group" aria-label={question}>
-      <p>{question}</p>
-      <div className="buttons">
-        <button
-          className="danger"
-          onClick={() => {
-            setAsking(false);
-            onConfirm();
-          }}
-        >
-          {label}
-        </button>
-        <button autoFocus onClick={() => setAsking(false)}>
-          Cancel
-        </button>
-      </div>
-    </div>
-  );
-}
-

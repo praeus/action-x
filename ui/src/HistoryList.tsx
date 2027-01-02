@@ -1,9 +1,10 @@
-import { useEffect, useRef, type ReactNode } from "react";
+import type { ReactNode } from "react";
 
 import type { HistoryEntry, HistoryState } from "./api";
 import { readableTime } from "./format";
 import { Icon } from "./Icon";
 import { readableError } from "./messages";
+import { More } from "./More";
 import { Processing } from "./Processing";
 import { Prose } from "./Prose";
 import type { History } from "./useHistory";
@@ -123,23 +124,5 @@ function Entry({ entry, repliedTo, isLatest, onReply, onOpen, onDelete }: EntryP
         </div>
       )}
     </article>
-  );
-}
-
-/** Loads more once the user has scrolled to it. */
-function More({ onMore }: { onMore: () => void }) {
-  const button = useRef<HTMLButtonElement>(null);
-  useEffect(() => {
-    if (!button.current) return;
-    const observer = new IntersectionObserver((seen) => {
-      if (seen.some((one) => one.isIntersecting)) onMore();
-    });
-    observer.observe(button.current);
-    return () => observer.disconnect();
-  }, [onMore]);
-  return (
-    <button ref={button} onClick={onMore}>
-      Show more
-    </button>
   );
 }

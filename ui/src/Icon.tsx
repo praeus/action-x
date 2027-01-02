@@ -13,6 +13,9 @@ const PATHS = {
   close: "M6 6l12 12M18 6 6 18",
   menu: "M4 7h16M4 12h16M4 17h16",
   actions: "M13 3 5 14h6l-1 7 8-11h-6Z",
+  document: "M6 3h8l4 4v14H6ZM14 3v4h4M9 12h6M9 16h6",
+  add: "M6 3h8l4 4v14H6ZM14 3v4h4M12 11v6M9 14h6",
+  upload: "M12 15V4M7 8.500l5-5 5 5M5 20h14",
 };
 
 export type IconName = keyof typeof PATHS;

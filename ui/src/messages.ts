@@ -3,6 +3,8 @@
 const KINDS: [string, string][] = [
   ["not allowed: ", ""],
   ["invalid argument: ", ""],
+  ["invalid name: ", ""],
+  ["already exists: ", "There already is a "],
   ["not confirmed: ", "This needs your confirmation: "],
   ["schema validation failed: ", "Some values do not fit: "],
   ["model unavailable: ", "The model is not available: "],

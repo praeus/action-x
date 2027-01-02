@@ -99,8 +99,8 @@ underscores, and are case-sensitive. Schemas are shared by all namespaces.
 | Queries | `list` and `search`, both with a namespace and a `ListQuery`: scope, schema, field filters (`eq`, `ne`, `lt`, `lte`, `gt`, `gte`, `contains`, `starts_with`, `exists`), multi-key sort, offset/limit paging with a total count |
 
 Field paths are JSON Pointers (`/address/city`, `/tags/0`) or the dotted
-shorthand (`address.city`). `search` uses an FTS5 index over every string in
-the document, kept in sync by triggers; all words must match, the last as a
+shorthand (`address.city`). `search` uses an FTS5 index over the name and every
+string in the document, kept in sync by triggers; all words must match, the last as a
 prefix, results ranked by bm25 with a highlighted snippet.
 
 Nothing changes a single field by its path: a part of a document is changed with
@@ -570,6 +570,14 @@ the page offers to add the host to the `allowed_hosts` of the assistant.
 The Actions page (`ui/src/ActionsPage.tsx`) lists every action and runs one by hand with
 `plugin_exec`: for the action's own plugin, without the limits of the assistant, and without
 adding it to the history.
+
+The Docs page (`ui/src/DocumentsPage.tsx`) lists the documents of every namespace and edits one
+by its fields (`ui/src/documents.ts`), which come from its schema and its contents. Lists and
+nested fields are JSON in CodeMirror, which is in a shadow root because the content security
+policy blocks the styles it would add to the page. Saving replaces the whole contents with
+`doc_set`, after checking that nothing else changed the document meanwhile. Changes that are
+not saved are kept until the app closes. New Doc and Upload Doc share `NewDocument.tsx`; an
+uploaded Markdown or text file becomes a document whose contents are one string.
 
 ```js
 import { Channel, invoke } from "@tauri-apps/api/core";
