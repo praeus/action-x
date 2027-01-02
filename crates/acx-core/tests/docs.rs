@@ -60,6 +60,33 @@ fn ids<T>(items: &[T], id: impl Fn(&T) -> &str) -> Vec<String> {
 // ----- schemas -------------------------------------------------------------
 
 #[tokio::test]
+async fn a_text_can_be_made_markdown() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("docs.db");
+    let db = LocalDocManager::open(&path).await.unwrap();
+    db.create(NS, Namespace, "readme", None, json!("# Hi"))
+        .await
+        .unwrap();
+    let document = db
+        .merge_upsert(NS, Namespace, "readme", Some("Markdown"), json!("# Hi"))
+        .await
+        .unwrap();
+    assert_eq!(document.schema.as_deref(), Some("Markdown"));
+    assert_eq!(document.contents, json!("# Hi"));
+    let fields = db
+        .set_contents(NS, Namespace, "readme", json!({"text": "Hi"}))
+        .await;
+    assert_eq!(fields.unwrap_err().kind(), "validation");
+
+    // Opening it again keeps the schema that is there.
+    let schema = json!({"type": "string", "maxLength": 9});
+    db.put_schema("Markdown", schema.clone()).await.unwrap();
+    drop(db);
+    let db = LocalDocManager::open(&path).await.unwrap();
+    assert_eq!(db.get_schema("Markdown").await.unwrap(), Some(schema));
+}
+
+#[tokio::test]
 async fn schema_put_get_list_delete() {
     let db = db().await;
     db.put_schema("person", person_schema()).await.unwrap();
@@ -71,11 +98,11 @@ async fn schema_put_get_list_delete() {
         Some(person_schema())
     );
     assert_eq!(db.get_schema("nope").await.unwrap(), None);
-    assert_eq!(db.list_schemas().await.unwrap(), vec!["note", "person"]);
+    assert_eq!(db.list_schemas().await.unwrap(), vec!["Markdown", "note", "person"]);
 
     assert!(db.delete_schema("note").await.unwrap());
     assert!(!db.delete_schema("note").await.unwrap());
-    assert_eq!(db.list_schemas().await.unwrap(), vec!["person"]);
+    assert_eq!(db.list_schemas().await.unwrap(), vec!["Markdown", "person"]);
 }
 
 #[tokio::test]

@@ -553,7 +553,7 @@ async fn schemas_can_be_read_but_not_changed() {
     );
     assert_eq!(
         app.ui("docs/list_schemas", json!({})).await.unwrap(),
-        json!(["s"])
+        json!(["Markdown", "s"])
     );
     let validate = |contents: Value| {
         app.ui(

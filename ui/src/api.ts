@@ -2,6 +2,7 @@
 // are defined in `crates/acx-surface`.
 
 import { invoke } from "@tauri-apps/api/core";
+import { openUrl } from "@tauri-apps/plugin-opener";
 
 import { readableError } from "./messages";
 
@@ -11,6 +12,7 @@ export { isTauri } from "@tauri-apps/api/core";
 export interface JsonSchema {
   type?: string | string[];
   description?: string;
+  contentMediaType?: string;
   enum?: unknown[];
   const?: unknown;
   oneOf?: JsonSchema[];
@@ -231,8 +233,14 @@ export const llmPickModel = () =>
 
 export const llmDeleteModel = (id: string) => invoke<boolean>("llm_delete_model", { id });
 
+/** Open a web or mail address outside the app. */
+export const openLink = (address: string) => openUrl(address);
+
 /** The namespace of the documents that all plugins share. */
 export const GLOBAL = "global";
+
+/** The schema of documents that are one text in Markdown. It is always there. */
+export const MARKDOWN = "Markdown";
 
 export interface Document {
   /** `global`, or the plugin that it belongs to. */
@@ -284,6 +292,10 @@ export const docCreate = (
 /** Replace the contents. */
 export const docSet = (namespace: string, name: string, contents: unknown) =>
   invoke<Document>("doc_set", { ...at(namespace), name, contents });
+
+/** Replace a text, and say what the document must look like from now on. */
+export const docSetText = (namespace: string, name: string, schema: string, text: string) =>
+  invoke<Document>("doc_merge_upsert", { ...at(namespace), name, schema, patch: text });
 
 export const docDelete = (namespace: string, name: string) =>
   invoke<boolean>("doc_delete", { ...at(namespace), name });

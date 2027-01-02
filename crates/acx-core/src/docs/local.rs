@@ -39,6 +39,15 @@ CREATE TABLE IF NOT EXISTS document (
     UNIQUE (namespace, name)
 );
 CREATE INDEX IF NOT EXISTS document_schema_idx ON document(schema);
+
+-- Always there, for documents that are one text in Markdown. The page edits and shows them
+-- as such because of the media type.
+INSERT OR IGNORE INTO schema (name, schema, created_at, updated_at) VALUES (
+    'Markdown',
+    '{"type":"string","contentMediaType":"text/markdown","description":"A text in Markdown"}',
+    unixepoch() * 1000,
+    unixepoch() * 1000
+);
 "#;
 
 const INDEX: &str = r#"

@@ -4,6 +4,7 @@ import {
   docCreate,
   errorMessage,
   GLOBAL,
+  MARKDOWN,
   pluginList,
   schemaGet,
   schemaList,
@@ -76,9 +77,11 @@ export function NewDocument({ upload, unstored, onUnstored, onCreated, onBack }:
     const file = input.files?.[0];
     if (!file) return;
     void attempt(async () => {
-      const { name, contents } = await readFile(file);
-      const schema = entered?.schema ?? "";
-      const draft = draftOf(contents, entered?.draft.schema ?? null);
+      const { name, contents, schema: ofFile } = await readFile(file);
+      // What was chosen stays, except the one that came with another file.
+      const chosen = entered?.schema === MARKDOWN ? "" : (entered?.schema ?? "");
+      const schema = ofFile ?? chosen;
+      const draft = draftOf(contents, schema ? await schemaGet(schema) : null);
       change({ name, schema, draft, file: file.name });
     });
     // So that the same file can be chosen again.

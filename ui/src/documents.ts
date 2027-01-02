@@ -1,6 +1,6 @@
 // What the page shows to edit a document, from its contents and its JSON Schema.
 
-import type { Document, Input, JsonSchema } from "./api";
+import { MARKDOWN, type Document, type Input, type JsonSchema } from "./api";
 import { controlOf, resolve, textOf, valueOf, type Control, type Field } from "./fields";
 
 /** A field of a document that is being edited. */
@@ -62,7 +62,9 @@ function controlFor(value: unknown, schema: JsonSchema | undefined): Control {
     // An empty field can stand for a null that the schema allows.
     const empty = value === undefined || (value === null && [schema.type].flat().includes("null"));
     if (empty || suits(control, value)) {
-      return control.kind === "json" ? { kind: "json", orText: false } : control;
+      if (control.kind === "json") return { kind: "json", orText: false };
+      const markdown = control.kind === "text" && schema.contentMediaType === "text/markdown";
+      return markdown ? { kind: "text", markdown } : control;
     }
   }
   switch (typeof value) {
@@ -117,6 +119,23 @@ export function draftOf(contents: unknown, schema: JsonSchema | null): Draft {
     return fieldOf(name, value, needed.includes(name), known);
   });
   return { schema, whole: false, fields, reshaped: false };
+}
+
+/** The draft of what was just saved. A field whose text is still the same keeps its editor. */
+export function savedDraft(contents: unknown, before: Draft): Draft {
+  const draft = draftOf(contents, before.schema);
+  const fields = draft.fields.map((field) => {
+    const same = before.fields.find(({ name, text }) => name === field.name && text === field.text);
+    return same ? { ...field, id: same.id } : field;
+  });
+  return { ...draft, fields };
+}
+
+/** The Markdown of a document that is nothing else. Undefined for other documents. */
+export function markdownOf({ whole, fields }: Draft): string | undefined {
+  const [field] = fields;
+  const isMarkdown = whole && field?.control.kind === "text" && field.control.markdown;
+  return isMarkdown ? field.text : undefined;
 }
 
 /** The contents of a new document with this schema. */
@@ -229,11 +248,19 @@ export function previewOf({ contents }: Document): string {
   return text.replace(/\s+/g, " ").trim().slice(0, 200);
 }
 
+export interface FileContents {
+  name: string;
+  contents: unknown;
+  /** The schema for this kind of file, if there is one. */
+  schema?: string;
+}
+
 /** The contents of a file, by its name. Fails if it cannot be a document. */
-export async function readFile(file: File): Promise<{ name: string; contents: unknown }> {
+export async function readFile(file: File): Promise<FileContents> {
   const [, base = "", kind = ""] = /^(.*)\.(.*)$/.exec(file.name) ?? [];
   const isJson = kind.toLowerCase() === "json";
-  if (!isJson && !["md", "markdown", "txt"].includes(kind.toLowerCase())) {
+  const isMarkdown = ["md", "markdown"].includes(kind.toLowerCase());
+  if (!isJson && !isMarkdown && kind.toLowerCase() !== "txt") {
     throw new Error("only Markdown (.md), plain text (.txt) and JSON (.json) files can be used");
   }
   if (file.size > 5e6) throw new Error("the file is larger than 5 MB");
@@ -251,7 +278,7 @@ export async function readFile(file: File): Promise<{ name: string; contents: un
       throw new Error(`the file is not valid JSON: ${(error as Error).message}`);
     }
   }
-  return { name: nameFrom(base), contents };
+  return { name: nameFrom(base), contents, schema: isMarkdown ? MARKDOWN : undefined };
 }
 
 /** The nearest name that a document can have. */
