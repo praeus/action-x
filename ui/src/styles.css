@@ -1,14 +1,17 @@
 :root {
   color-scheme: light dark;
+  accent-color: var(--accent);
   --line: #8886;
   --soft: #8882;
-  --accent: #2f6fde;
+  /* The purple of the app icon, halfway through its gradient. */
+  --brand: #733fd6;
+  --accent: var(--brand);
   --bad: #c4382b;
 }
 
 @media (prefers-color-scheme: dark) {
   :root {
-    --accent: #7aa7ff;
+    --accent: #b197fc;
     --bad: #ff8a7a;
   }
 }
@@ -102,8 +105,8 @@ button {
 }
 
 button.main {
-  background: #2f6fde;
-  border-color: #2f6fde;
+  background: var(--brand);
+  border-color: var(--brand);
   color: #fff;
 }
 
