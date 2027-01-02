@@ -78,7 +78,7 @@ test("it says why the chosen model is not used, and can try again", async () => 
   models.problem = "out of memory";
   replies.models_download = null;
   const user = await start();
-  screen.getByText(/did not work: out of memory/);
+  screen.getByText(/did not work: Out of memory\./);
   await user.click(screen.getByText("Try again"));
   expect(calls).toEqual([["models_download", { model: "llm" }]]);
 });
@@ -133,6 +133,7 @@ test("the assistant's permissions, the language and the history", async () => {
   replies = { assistant_set: null, history_clear: 1 };
   const user = await start();
   await user.type(screen.getByLabelText(/^Actions/), "{Enter}history/*{Enter}");
+  await user.type(screen.getByLabelText(/^Websites/), "https://www.reddit.com/r/all{Enter}*.a.com");
   await user.click(screen.getAllByText("Save")[1]!);
   await screen.findByText("Saved.");
   await user.selectOptions(screen.getByLabelText("Language"), "English");
@@ -140,7 +141,7 @@ test("the assistant's permissions, the language and the history", async () => {
   expect(calls).toHaveLength(2);
   await user.click(screen.getByText("Clear history"));
   await screen.findByText("Deleted 1 request.");
-  const allowed = { allowed_actions: ["docs/*", "history/*"], allowed_hosts: [] };
+  const allowed = { allowed_actions: ["docs/*", "history/*"], allowed_hosts: ["www.reddit.com", "*.a.com"] };
   expect(calls).toEqual([
     ["assistant_set", { settings: allowed }],
     update({ transcription: { language: "en" } }),

@@ -544,7 +544,9 @@ commands take a `namespace` and an optional `scope` (default `namespace`);
 `doc_list` and `doc_search` take the scope in `query`. `action_list` and
 `action_search` take an optional `namespace` filter in `query`. `plugin_exec`
 runs any action, and `command_run` one that the assistant proposed, with its limits.
-Errors are `{kind, message, details}`.
+Errors are `{kind, message, details}`. The page turns them into sentences
+(`ui/src/messages.ts`). For `host_not_allowed`, `details` has the `caller` and the `host`, and
+the page offers to add the host to the `allowed_hosts` of the assistant.
 
 ```js
 import { Channel, invoke } from "@tauri-apps/api/core";

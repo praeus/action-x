@@ -136,7 +136,7 @@ test("a failed action can be tried again", async () => {
   };
   const user = await ask();
   await user.click(await screen.findByText("Confirm and run"));
-  await waitFor(() => expect(screen.getByRole("status").textContent).toBe("there is no a"));
+  await waitFor(() => expect(screen.getByRole("status").textContent).toBe("There is no a."));
   expect(screen.getByText("Confirm and run").hasAttribute("disabled")).toBe(false);
 });
 
@@ -180,7 +180,7 @@ test("each button downloads its own model, and tries again", async () => {
   commands.models_download = () => null;
   render(<App />);
   await userEvent.click(await screen.findByText("Download 1.3 GB"));
-  screen.getByText("no connection");
+  screen.getByText("No connection.");
   await userEvent.click(screen.getByText("Try again"));
   expect(calls).toEqual([
     ["models_download", { model: "llm" }],
@@ -308,4 +308,35 @@ test("it says when the microphone may not be used", async () => {
   await user.click(screen.getByText("Transcribe"));
   await screen.findByText(/may not use the microphone/);
   screen.getByText("Transcribe");
+});
+
+test("a website that is not allowed can be, and the action runs again", async () => {
+  commands.command_propose = () => answer(true, { name: "a" });
+  let hosts = ["example.com"];
+  commands.assistant_get = () => ({ allowed_actions: ["http/*"], allowed_hosts: hosts });
+  commands.assistant_set = ({ settings }) => {
+    hosts = (settings as { allowed_hosts: string[] }).allowed_hosts;
+    return null;
+  };
+  const refuse = (caller: string) => {
+    throw {
+      kind: "host_not_allowed",
+      message: "not allowed: the assistant may not open `www.reddit.com`",
+      details: { caller, host: "www.reddit.com" },
+    };
+  };
+  commands.command_run = () => (hosts.length > 1 ? null : refuse("assistant"));
+  const user = await ask();
+  await user.click(await screen.findByText("Allow www.reddit.com and run"));
+  await screen.findByText("Done.", { selector: "[role=status]" });
+  expect(hosts).toEqual(["example.com", "www.reddit.com"]);
+  expect(calls.filter(([name]) => name === "command_run")).toHaveLength(2);
+
+  // The list of a plugin is another one.
+  commands.command_run = () => refuse("gmail");
+  await user.type(screen.getByLabelText("What to do"), "x{Enter}");
+  await waitFor(() =>
+    expect(screen.getByRole("status").textContent).toBe("The assistant may not open www.reddit.com."),
+  );
+  expect(screen.queryByText(/^Allow/)).toBeNull();
 });

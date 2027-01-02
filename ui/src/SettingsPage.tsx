@@ -17,7 +17,9 @@ import {
 import { modelError } from "./format";
 import { Icon } from "./Icon";
 import { ModelButton } from "./ModelButton";
+import { readableError } from "./messages";
 import { AddModel, ModelList } from "./ModelSettings";
+import { Prose } from "./Prose";
 import type { Models } from "./useModels";
 
 const LANGUAGES: Record<string, string> = {
@@ -93,7 +95,7 @@ export function SettingsPage({ models, onClose }: Props) {
         <h1>Settings</h1>
       </header>
       <p role="status" className={error ? "error" : undefined}>
-        {error ?? note}
+        <Prose text={error ?? note ?? ""} />
       </p>
       {settings && llm && (
         <>
@@ -110,10 +112,15 @@ export function SettingsPage({ models, onClose }: Props) {
             />
             {llm.problem && state === "ready" && (
               <p className="error">
-                The model before is used, because the chosen one did not work: {llm.problem}
+                The model before is used, because the chosen one did not work:{" "}
+                <Prose text={readableError(llm.problem)} />
               </p>
             )}
-            {modelError(models.llm) && <p className="error">{modelError(models.llm)}</p>}
+            {modelError(models.llm) && (
+              <p className="error">
+                <Prose text={modelError(models.llm) ?? ""} />
+              </p>
+            )}
             <ModelState models={models} problem={llm.problem} onError={(e) => setError(errorMessage(e))} />
             <AddModel settings={settings} taken={llm} onChange={save} attempt={attempt} />
           </section>
@@ -281,6 +288,11 @@ function AdvancedSettings({ llm, graphicsCard, onSave }: AdvancedProps) {
   );
 }
 
+/** The host of a pasted address. Anything else is left for Rust to check. */
+function hostOf(line: string): string {
+  return /^https?:\/\//i.test(line) && URL.canParse(line) ? new URL(line).host : line;
+}
+
 interface AssistantProps {
   assistant: AssistantSettings;
   onSave: (assistant: AssistantSettings) => void;
@@ -311,7 +323,7 @@ function AssistantForm({ assistant, onSave }: AssistantProps) {
     <form
       onSubmit={(event: FormEvent) => {
         event.preventDefault();
-        onSave({ allowed_actions: lines(actions), allowed_hosts: lines(hosts) });
+        onSave({ allowed_actions: lines(actions), allowed_hosts: lines(hosts).map(hostOf) });
       }}
     >
       {area(
