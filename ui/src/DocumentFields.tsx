@@ -16,8 +16,9 @@ import { Entry } from "./FieldRows";
 import { Icon } from "./Icon";
 import { Prose } from "./Prose";
 
-// It is large, and most of the app does without it.
+// They are large, and most of the app does without them.
 const JsonEditor = lazy(() => import("./JsonEditor"));
+const MarkdownEditor = lazy(() => import("./MarkdownEditor"));
 
 interface Props {
   draft: Draft;
@@ -56,10 +57,16 @@ function Row({ field, whole, onChange, onRemove }: RowProps) {
   const id = useId();
   const { name, control, note, text } = field;
   const label = whole ? "Contents" : name;
+  const Editor =
+    control.kind === "json"
+      ? JsonEditor
+      : control.kind === "text" && control.markdown
+        ? MarkdownEditor
+        : undefined;
   return (
     <div className={whole ? "field whole" : "field"}>
       <div className="head">
-        {control.kind === "json" ? (
+        {Editor ? (
           <span className="name">{label}</span>
         ) : (
           <label className="name" htmlFor={id}>
@@ -78,9 +85,9 @@ function Row({ field, whole, onChange, onRemove }: RowProps) {
           </button>
         )}
       </div>
-      {control.kind === "json" ? (
+      {Editor ? (
         <Suspense fallback={<div className="json loading" />}>
-          <JsonEditor key={field.id} label={label} text={text} onChange={onChange} />
+          <Editor key={field.id} label={label} text={text} onChange={onChange} />
         </Suspense>
       ) : (
         <Entry id={id} field={field} text={text} onChange={(_, text) => onChange(text)} />

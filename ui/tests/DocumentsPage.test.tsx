@@ -4,8 +4,11 @@ import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
 import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
+import type { Editor } from "@tiptap/core";
 import type { Document, JsonSchema } from "../src/api";
 import { App } from "../src/App";
+import { toHtml } from "../src/markdown";
+import { read } from "../src/MarkdownEditor";
 
 const PERSON: JsonSchema = {
   type: "object",
@@ -17,6 +20,10 @@ const PERSON: JsonSchema = {
   },
 };
 
+const MARKDOWN: JsonSchema = { type: "string", contentMediaType: "text/markdown" };
+
+/** The addresses that were opened in the browser. */
+let opened: string[];
 let documents: Document[];
 let clock: number;
 
@@ -56,13 +63,19 @@ const COMMANDS: Record<string, (args: Args) => unknown> = {
     documents = documents.filter((one) => one !== document);
     return document !== undefined;
   },
-  schema_list: () => ["person"],
-  schema_get: () => PERSON,
+  doc_merge_upsert: (args) => {
+    const { namespace, name } = find(args)!;
+    return put(namespace, name, args.patch, args.schema);
+  },
+  schema_list: () => ["Markdown", "person"],
+  schema_get: ({ name }) => (name === "person" ? PERSON : MARKDOWN),
+  "plugin:opener|open_url": ({ url }) => void opened.push(url),
   plugin_list: () => ["docs", "gmail"],
 };
 
 beforeEach(() => {
   documents = [];
+  opened = [];
   clock = 1000;
   location.hash = "";
   mockIPC((name, args) => {
@@ -112,6 +125,14 @@ async function editor(label: string): Promise<EditorView> {
 async function typeJson(label: string, text: string) {
   const view = await editor(label);
   act(() => view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: text } }));
+}
+
+/** The formatted editor of Markdown. */
+async function formatted(): Promise<Editor> {
+  return waitFor(() => {
+    const text = screen.getByRole("textbox", { name: "Contents" });
+    return (text as unknown as { editor: Editor }).editor;
+  });
 }
 
 test("the list shows documents of every namespace, and can be searched", async () => {
@@ -275,11 +296,14 @@ test("a file becomes a document after Create", async () => {
   await files.upload(choose(), new File([new Uint8Array([0xff, 0xfe])], "a.txt"));
   await screen.findByText(/not text in UTF-8/);
   await files.upload(choose(), new File(["# Café\r\n"], "Café menu.v2.md"));
-  await waitFor(() => expect(field("Contents").value).toContain("# Café"));
+  expect((await formatted()).getText()).toBe("Café");
   expect(documents).toEqual([]);
   await user.click(screen.getByText("Create"));
   await screen.findByText("Delete this document");
-  expect(contents("global", "Cafe-menu-v2")).toBe("# Café\r\n");
+  expect(find({ namespace: "global", name: "Cafe-menu-v2" })).toMatchObject({
+    schema: "Markdown",
+    contents: "# Café\r\n",
+  });
 
   await go("#upload-doc");
   await files.upload(choose(), new File(['{"a": [1]}'], "b.json"));
@@ -287,4 +311,120 @@ test("a file becomes a document after Create", async () => {
   await user.click(screen.getByText("Create"));
   await screen.findByText("Delete this document");
   expect(contents("global", "b")).toEqual({ a: [1] });
+});
+
+test("Markdown is edited as formatted text", async () => {
+  put("global", "readme", "* one\n* two\n", "Markdown");
+  const user = await open("readme");
+  const editor = await formatted();
+  const save = screen.getByText("Save");
+  act(() => void editor.commands.insertContentAt(editor.state.doc.content.size, "x"));
+  expect(save.hasAttribute("disabled")).toBe(false);
+  // What is undone leaves the text as it was written.
+  await user.click(screen.getByRole("button", { name: "Undo" }));
+  expect(save.hasAttribute("disabled")).toBe(true);
+
+  act(() => void editor.commands.setTextSelection({ from: 3, to: 6 }));
+  await user.click(screen.getByRole("button", { name: "Bold" }));
+  await user.click(save);
+  await screen.findByText("Saved.");
+  expect(contents("global", "readme")).toBe("- **one**\n- two\n");
+  // Still the same editor, so that typing can go on.
+  expect(await formatted()).toBe(editor);
+
+  await user.click(screen.getByRole("button", { name: "Link" }));
+  await user.type(field("Address of the link"), "example.com{Enter}");
+  await user.click(screen.getByText("Show as Markdown"));
+  expect(field("Contents").value).toBe("- [**one**](https://example.com)\n- two\n");
+  await user.type(field("Contents"), "- three");
+  await user.click(screen.getByText("Show formatted"));
+  expect((await formatted()).getText()).toContain("three");
+});
+
+test("Markdown that the formatted editor would change is shown as it is written", async () => {
+  const text = "a <kbd>K</kbd>\n";
+  put("global", "keys", text, "Markdown");
+  const user = await open("keys");
+  await screen.findByText(/would lose/);
+  expect(field("Contents").value).toBe(text);
+  await user.click(screen.getByText("Show formatted"));
+  expect(field("Contents").value).toBe(text);
+
+  for (const lossy of [
+    "---\ntitle: x\n---\n\n# A\n",
+    "a[^1]\n\n[^1]: note\n",
+    "<!-- c -->\n",
+    "a\n\n[x]: https://x.y\n",
+  ]) {
+    expect(read(lossy)).toBeString();
+  }
+  for (const fine of [
+    "",
+    "# A\r\n\r\nb\r\nc\r\n",
+    "- a\n\n- b\n\n  c\n",
+    "| a | b |\n|---|:-:|\n| 1 | **2** |\n",
+    "- [ ] a\n- [x] b\n",
+    "```js\nlet a;\n\n\nx\n```\n",
+    "![a](b.png)\n\n***\n\n- ![b](c.png)\n\n![b](c.png) d  \ne <5 & f\n",
+    "3. x\n4. y\n\n> q\n>\n> - r\n",
+  ]) {
+    expect(read(fine)).toBeObject();
+  }
+});
+
+test("the preview shows Markdown with what is not saved yet", async () => {
+  put("global", "readme", "# Hi\n\n[site](https://example.com)\n", "Markdown");
+  const user = await open("readme");
+  const editor = await formatted();
+  act(() => void editor.commands.insertContentAt(3, " there"));
+  await user.click(screen.getByText("Preview"));
+  await waitFor(() => expect(location.hash).toBe("#docs/global/readme/preview"));
+  const article = await waitFor(() => {
+    const found = document.querySelector("article");
+    if (!found) throw new Error("no preview");
+    return found;
+  });
+  expect(article.textContent).toContain("Hi there");
+  await user.click(article.querySelector("a")!);
+  expect(opened).toEqual(["https://example.com"]);
+  await go("#docs/global/readme");
+  expect(document.querySelector("article")).toBeNull();
+  expect(await formatted()).toBe(editor);
+});
+
+test("a new document can be Markdown", async () => {
+  const user = await start("New Doc");
+  await user.selectOptions(await screen.findByLabelText(/^Schema/), "Markdown");
+  const editor = await formatted();
+  act(() => void editor.commands.insertContent("Hi"));
+  await user.type(screen.getByLabelText(/^NameLetters/), "note");
+  await user.click(screen.getByText("Create"));
+  await screen.findByText("Delete this document");
+  expect(find({ namespace: "global", name: "note" })).toMatchObject({
+    schema: "Markdown",
+    contents: "Hi\n",
+  });
+});
+
+test("a stored text can become Markdown", async () => {
+  put("global", "old", "# Hi");
+  const user = await open("old");
+  expect(screen.queryByText("Preview")).toBeNull();
+  await user.type(field("Contents"), "!");
+  await user.click(screen.getByText("Make it Markdown"));
+  expect((await formatted()).getText()).toBe("Hi!");
+  expect(find({ namespace: "global", name: "old" })).toMatchObject({
+    schema: "Markdown",
+    contents: "# Hi!",
+  });
+  screen.getByText("Preview");
+});
+
+// DOMPurify does not work in happy-dom, so what it removes is not covered here.
+test("links and images of Markdown suit the app", () => {
+  const html = toHtml("[file](other.md) [up](#top) ![pic](https://x.y/z.png)\n\n- [x] done\n");
+  expect(html).toContain("<a>file</a>");
+  expect(html).toContain('<a href="#top">up</a>');
+  expect(html).toContain('<a href="https://x.y/z.png">Image: pic</a>');
+  expect(html).toContain("disabled");
 });

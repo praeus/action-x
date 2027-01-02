@@ -579,6 +579,15 @@ policy blocks the styles it would add to the page. Saving replaces the whole con
 not saved are kept until the app closes. New Doc and Upload Doc share `NewDocument.tsx`; an
 uploaded Markdown or text file becomes a document whose contents are one string.
 
+The schema `Markdown` is always there, for documents that are one text in Markdown, and
+uploaded Markdown files get it. A text whose schema has the `contentMediaType` `text/markdown`
+is edited with [Tiptap](https://tiptap.dev) (`ui/src/MarkdownEditor.tsx`), which writes the
+whole text anew once something is changed. So a text with parts that Tiptap would lose, such as
+HTML, footnotes or settings at the start, is shown as it is written instead. Preview
+(`ui/src/Preview.tsx`) shows such a document as it is read, without HTML that could act in the
+page. Its links open in the browser, and images from the web are shown as links, since the
+content security policy does not load them.
+
 ```js
 import { Channel, invoke } from "@tauri-apps/api/core";
 

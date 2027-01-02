@@ -12,7 +12,8 @@ const PAGE = 50;
 const MOST = 1000;
 
 interface Props {
-  /** The open document, as `namespace/name`. Without it, the list is shown. */
+  /** The open document, as `namespace/name`, with `/preview` after it to show it as it is
+   * read. Without it, the list is shown. */
   open?: string;
   /** Changes that are not saved, by document. They last until the app is closed. */
   unsaved: Map<string, Edited>;
@@ -48,23 +49,32 @@ export function DocumentsPage({ open, unsaved, onOpen, onBack }: Props) {
     [],
   );
 
-  // A document starts at its top, and the list is where it was left.
-  const listScroll = useRef(0);
+  // What is opened starts at its top, and what is gone back to is where it was left.
+  const scrolls = useRef(new Map<string, number>());
   useLayoutEffect(() => {
-    window.scrollTo(0, open ? 0 : listScroll.current);
+    window.scrollTo(0, scrolls.current.get(open ?? "") ?? 0);
   }, [open]);
 
+  function show(document: string) {
+    scrolls.current.set(open ?? "", window.scrollY);
+    scrolls.current.delete(document);
+    onOpen(document);
+  }
+
   if (open) {
-    const [namespace = "", name = ""] = open.split("/");
+    const [namespace = "", name = "", view] = open.split("/");
+    const key = `${namespace}/${name}`;
     return (
       <div className="page">
         <PageHeader onBack={onBack}>{name}</PageHeader>
         <DocumentView
-          key={open}
+          key={key}
           namespace={namespace}
           name={name}
-          unsaved={unsaved.get(open)}
-          onUnsaved={(edited) => (edited ? unsaved.set(open, edited) : unsaved.delete(open))}
+          preview={view === "preview"}
+          onPreview={() => show(`${key}/preview`)}
+          unsaved={unsaved.get(key)}
+          onUnsaved={(edited) => (edited ? unsaved.set(key, edited) : unsaved.delete(key))}
           onDeleted={onBack}
         />
       </div>
@@ -97,10 +107,7 @@ export function DocumentsPage({ open, unsaved, onOpen, onBack }: Props) {
             <li key={key}>
               <button
                 className="plain"
-                onClick={() => {
-                  listScroll.current = window.scrollY;
-                  onOpen(key);
-                }}
+                onClick={() => show(key)}
               >
                 <span className="name">{name}</span>
                 <span className="note preview">{snippet || previewOf(document)}</span>

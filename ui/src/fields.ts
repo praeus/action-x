@@ -7,7 +7,7 @@ export type Control =
   /** The text is the index of an option. */
   | { kind: "choice"; options: unknown[]; labels: string[] }
   | { kind: "number"; whole: boolean }
-  | { kind: "text" }
+  | { kind: "text"; markdown?: boolean }
   /** Anything else is entered as JSON. */
   | { kind: "json"; orText: boolean };
 
