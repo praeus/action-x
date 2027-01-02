@@ -18,6 +18,7 @@ use tauri::ipc::Channel;
 use tauri::State;
 
 use crate::downloads::Model;
+use crate::model_files::PickedModel;
 use crate::{AppState, Env, Secrets};
 
 type Result<T> = std::result::Result<T, acx_core::Error>;
@@ -519,6 +520,12 @@ pub async fn llm_find_models(
     link: String,
 ) -> Result<Vec<FoundModel>> {
     state.0.llm().find_models(&link).await
+}
+
+/// Have the user pick a GGUF file to add to the settings. Returns null if they pick none.
+#[tauri::command]
+pub async fn llm_pick_model(app: tauri::AppHandle) -> Result<Option<PickedModel>> {
+    crate::model_files::pick(app).await
 }
 
 /// Delete the downloaded file of a model that is not in use. Returns whether there was one.

@@ -269,10 +269,11 @@ impl LLMManager for LocalLLMManager {
         }
         let choice = choices(&settings).into_iter().find(|choice| choice.id == id);
         let choice = choice.ok_or_else(|| Error::NotFound(format!("model `{id}`")))?;
-        let Source::Download(_) = &choice.source else {
-            return Ok(false);
-        };
         let path = choice.source.path(&self.config.model_dir);
+        // A file of the user's.
+        if !path.starts_with(&self.config.model_dir) {
+            return Ok(false);
+        }
         Partial::discard(&path).await;
         match tokio::fs::remove_file(path).await {
             Ok(()) => Ok(true),
