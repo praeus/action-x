@@ -4,7 +4,11 @@
 //! missing, and loads it. A thread of the blocking pool then runs the requests, which
 //! are queued on a channel, one at a time. That keeps the (large) model in memory
 //! once, serializes access to it, and lets all requests share one context.
+//!
+//! When the settings ask for another model, the task finishes the current request, frees
+//! the model and loads the other one. If that fails it goes back to the one before.
 
+use std::future::Future;
 use std::num::NonZeroU32;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
@@ -26,14 +30,15 @@ use tokio_stream::wrappers::ReceiverStream;
 
 use super::device::{self, GraphicsCard};
 use super::grammar;
-use super::{GenerateOptions, LLMManager, TokenStream};
-use crate::models::{check_downloaded, wait_ready, Consent};
+use super::{hugging_face, FoundModel, GenerateOptions, LLMManager, LlmModels, ModelInfo, TokenStream};
+use crate::models::{check_downloaded, wait_ready, Consent, Partial, NOT_DOWNLOADED};
+use crate::settings::{LlmSettings, ModelSource, Settings};
 use crate::{Error, ModelFile, ModelStatus, Result};
 
 const SERVICE: &str = "llm";
 const BATCH: usize = 512;
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct LlmConfig {
     /// Where model files are kept (and downloaded to).
     pub model_dir: PathBuf,
@@ -59,23 +64,48 @@ pub struct LlmConfig {
 /// About how many bytes [`LlmConfig::large_model`] has.
 const LARGE_MODEL_SIZE: u64 = 5_700_000_000;
 
+/// The ids of [`LlmConfig::large_model`] and [`LlmConfig::default_model`].
+const LARGE_MODEL: &str = "qwen3.5-9b";
+const DEFAULT_MODEL: &str = if cfg!(target_os = "android") { "qwen3.5-2b" } else { "qwen3.5-4b" };
+
 impl LlmConfig {
+    /// The models that the app knows, with an id and a name.
+    fn models() -> Vec<(&'static str, &'static str, ModelFile)> {
+        let mut models = vec![
+            ("qwen3.5-2b", "Qwen3.5 2B", Self::model_2b()),
+            ("qwen3.5-4b", "Qwen3.5 4B", Self::model_4b()),
+        ];
+        // No phone has the memory for it.
+        if !cfg!(target_os = "android") {
+            models.push((LARGE_MODEL, "Qwen3.5 9B", Self::large_model()));
+        }
+        models
+    }
+
+    fn model_2b() -> ModelFile {
+        ModelFile::new(
+            "https://huggingface.co/unsloth/Qwen3.5-2B-GGUF/resolve/main/Qwen3.5-2B-Q4_K_M.gguf",
+            "Qwen3.5-2B-Q4_K_M.gguf",
+        )
+        .with_size(1_300_000_000)
+    }
+
+    fn model_4b() -> ModelFile {
+        ModelFile::new(
+            "https://huggingface.co/unsloth/Qwen3.5-4B-GGUF/resolve/main/Qwen3.5-4B-Q4_K_M.gguf",
+            "Qwen3.5-4B-Q4_K_M.gguf",
+        )
+        .with_size(2_700_000_000)
+    }
+
     /// Qwen3.5 4B (Q4_K_M, ~2.7 GB) on desktop. On Android Qwen3.5 2B (Q4_K_M,
     /// ~1.3 GB), which makes more mistakes: on a recent phone it takes some 7 seconds
     /// per request, and the 4B nearly 20.
     pub fn default_model() -> ModelFile {
         if cfg!(target_os = "android") {
-            ModelFile::new(
-                "https://huggingface.co/unsloth/Qwen3.5-2B-GGUF/resolve/main/Qwen3.5-2B-Q4_K_M.gguf",
-                "Qwen3.5-2B-Q4_K_M.gguf",
-            )
-            .with_size(1_300_000_000)
+            Self::model_2b()
         } else {
-            ModelFile::new(
-                "https://huggingface.co/unsloth/Qwen3.5-4B-GGUF/resolve/main/Qwen3.5-4B-Q4_K_M.gguf",
-                "Qwen3.5-4B-Q4_K_M.gguf",
-            )
-            .with_size(2_700_000_000)
+            Self::model_4b()
         }
     }
 
@@ -124,21 +154,61 @@ struct Request {
     out: mpsc::Sender<Result<String>>,
 }
 
+impl Request {
+    fn refuse(self, error: &str) {
+        let _ = self.out.try_send(Err(Error::ModelUnavailable(error.to_owned())));
+    }
+}
+
 pub struct LocalLLMManager {
     requests: mpsc::Sender<Request>,
     status: watch::Receiver<ModelStatus>,
+    in_use: watch::Receiver<InUse>,
     consent: Arc<Consent>,
+    config: LlmConfig,
+    settings: Option<watch::Receiver<Settings>>,
+}
+
+/// Which model the task works with.
+#[derive(Clone, Default)]
+struct InUse {
+    id: Option<String>,
+    /// Why the chosen one is not.
+    problem: Option<String>,
 }
 
 impl LocalLLMManager {
     /// Start the model task: download and load in the background, then serve
     /// requests. Returns immediately; must be called inside a tokio runtime.
     pub fn start(config: LlmConfig) -> Self {
+        Self::launch(config, None)
+    }
+
+    /// Like [`LocalLLMManager::start`], with the settings of the user, also when they
+    /// change later. What `config` sets is for the settings that are left at `None`, and
+    /// its model, if it has one, is used whatever the user chose.
+    pub fn start_with(config: LlmConfig, settings: watch::Receiver<Settings>) -> Self {
+        Self::launch(config, Some(settings))
+    }
+
+    fn launch(config: LlmConfig, settings: Option<watch::Receiver<Settings>>) -> Self {
         let (status_tx, status) = watch::channel(ModelStatus::Pending);
+        let (in_use_tx, in_use) = watch::channel(InUse::default());
         let (requests, rx) = mpsc::channel(64);
         let consent = Arc::new(Consent::new(config.ask_before_download));
-        tokio::spawn(run(config, consent.clone(), status_tx, rx));
-        Self { requests, status, consent }
+        let task = Task {
+            config: config.clone(),
+            settings: settings.clone(),
+            consent: consent.clone(),
+            status: status_tx,
+            in_use: in_use_tx,
+        };
+        tokio::spawn(task.run(rx));
+        Self { requests, status, in_use, consent, config, settings }
+    }
+
+    fn settings(&self) -> LlmSettings {
+        self.settings.as_ref().map(|s| s.borrow().llm.clone()).unwrap_or_default()
     }
 }
 
@@ -149,7 +219,7 @@ impl LLMManager for LocalLLMManager {
     }
 
     async fn download(&self) -> Result<()> {
-        self.consent.give(&self.status.borrow());
+        self.consent.give();
         Ok(())
     }
 
@@ -170,6 +240,96 @@ impl LLMManager for LocalLLMManager {
             .map_err(|_| Error::ServiceStopped(SERVICE))?;
         Ok(Box::pin(ReceiverStream::new(rx)))
     }
+
+    async fn models(&self) -> Result<LlmModels> {
+        let InUse { id, problem } = self.in_use.borrow().clone();
+        let items = choices(&self.settings()).into_iter().map(|choice| ModelInfo {
+            downloaded: choice.source.path(&self.config.model_dir).exists(),
+            id: choice.id,
+            name: choice.name,
+            size: choice.size,
+            custom: choice.custom,
+        });
+        Ok(LlmModels {
+            items: items.collect(),
+            active: id,
+            problem,
+            graphics_card: cfg!(feature = "vulkan"),
+        })
+    }
+
+    async fn find_models(&self, link: &str) -> Result<Vec<FoundModel>> {
+        hugging_face::find(link).await
+    }
+
+    async fn delete_model(&self, id: &str) -> Result<bool> {
+        let settings = self.settings();
+        if settings.model == id || self.in_use.borrow().id.as_deref() == Some(id) {
+            return Err(Error::InvalidArgument(format!("the model `{id}` is in use")));
+        }
+        let choice = choices(&settings).into_iter().find(|choice| choice.id == id);
+        let choice = choice.ok_or_else(|| Error::NotFound(format!("model `{id}`")))?;
+        let Source::Download(_) = &choice.source else {
+            return Ok(false);
+        };
+        let path = choice.source.path(&self.config.model_dir);
+        Partial::discard(&path).await;
+        match tokio::fs::remove_file(path).await {
+            Ok(()) => Ok(true),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+            Err(e) => Err(e.into()),
+        }
+    }
+}
+
+/// A model that the user can choose.
+struct Choice {
+    id: String,
+    name: String,
+    size: Option<u64>,
+    custom: bool,
+    source: Source,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum Source {
+    Download(ModelFile),
+    /// Used where it is.
+    File(PathBuf),
+}
+
+impl Source {
+    fn path(&self, model_dir: &Path) -> PathBuf {
+        match self {
+            Source::Download(file) => model_dir.join(&file.file_name),
+            Source::File(path) => path.clone(),
+        }
+    }
+}
+
+/// The app's own models, and those that the user has added.
+fn choices(settings: &LlmSettings) -> Vec<Choice> {
+    let own = LlmConfig::models().into_iter().map(|(id, name, file)| Choice {
+        id: id.into(),
+        name: name.into(),
+        size: Some(file.size),
+        custom: false,
+        source: Source::Download(file),
+    });
+    let added = settings.custom_models.iter().map(|model| Choice {
+        id: model.id.clone(),
+        name: model.name.clone(),
+        size: model.size,
+        custom: true,
+        source: match &model.source {
+            ModelSource::File(path) => Source::File(path.clone()),
+            ModelSource::Url(url) => {
+                let file = ModelFile::new(url, format!("added/{}.gguf", model.id));
+                Source::Download(file.with_size(model.size.unwrap_or(0)))
+            }
+        },
+    });
+    own.chain(added).collect()
 }
 
 fn backend() -> &'static LlamaBackend {
@@ -183,72 +343,274 @@ fn backend() -> &'static LlamaBackend {
     })
 }
 
-async fn run(
+/// What to load, and how.
+#[derive(Clone, PartialEq)]
+struct Plan {
     config: LlmConfig,
+    /// `None` picks one of the default models.
+    model: Option<Wanted>,
+}
+
+#[derive(Clone, PartialEq)]
+struct Wanted {
+    id: String,
+    /// `None` if there is no such model.
+    source: Option<Source>,
+}
+
+impl Plan {
+    fn new(config: &LlmConfig, settings: Option<&LlmSettings>) -> Self {
+        let mut config = config.clone();
+        let mut model = config.model.clone().map(|file| Wanted {
+            id: file.file_name.clone(),
+            source: Some(Source::Download(file)),
+        });
+        if let Some(settings) = settings {
+            config.context_size = settings.context_size;
+            config.threads = settings.threads.map(|n| n as i32).or(config.threads);
+            config.gpu_layers = settings.gpu_layers.or(config.gpu_layers);
+            if model.is_none() && settings.model != LlmSettings::AUTO_MODEL {
+                let id = settings.model.clone();
+                let choice = choices(settings).into_iter().find(|choice| choice.id == id);
+                let source = choice.map(|choice| choice.source);
+                model = Some(Wanted { id, source });
+            }
+        }
+        Self { config, model }
+    }
+}
+
+/// How an attempt to open a model ended.
+enum Opened {
+    Model(LlamaModel),
+    /// The user wants something else by now.
+    Outdated,
+    /// Nobody is there to use it.
+    Abandoned,
+}
+
+/// Owns the model.
+struct Task {
+    config: LlmConfig,
+    settings: Option<watch::Receiver<Settings>>,
     consent: Arc<Consent>,
     status: watch::Sender<ModelStatus>,
-    mut requests: mpsc::Receiver<Request>,
-) {
-    let model = match open(&config, &consent, &status).await {
-        Ok(model) => model,
-        Err(e) => {
-            tracing::error!("llm failed to load: {e}");
-            let error = e.to_string();
-            status.send_replace(ModelStatus::Failed { error: error.clone() });
-            while let Some(request) = requests.recv().await {
-                let refusal = Error::ModelUnavailable(error.clone());
-                let _ = request.out.send(Err(refusal)).await;
+    in_use: watch::Sender<InUse>,
+}
+
+impl Task {
+    fn plan(&self) -> Plan {
+        let settings = self.settings.as_ref().map(|s| s.borrow().llm.clone());
+        Plan::new(&self.config, settings.as_ref())
+    }
+
+    /// Resolves once the settings ask for something else than `plan`.
+    async fn outdated(&self, plan: &Plan) {
+        if let Some(mut settings) = self.settings.clone() {
+            let differs = |s: &Settings| Plan::new(&self.config, Some(&s.llm)) != *plan;
+            if settings.wait_for(differs).await.is_ok() {
+                return;
             }
-            return;
         }
-    };
-    status.send_replace(ModelStatus::Ready);
-    let served = tokio::task::spawn_blocking(move || serve(&model, &config, requests));
-    if let Err(e) = served.await {
-        tracing::error!("llm stopped: {e}");
+        std::future::pending().await
+    }
+
+    async fn run(self, mut requests: mpsc::Receiver<Request>) {
+        // The last one that could be loaded.
+        let mut worked: Option<Plan> = None;
+        'plans: loop {
+            let plan = self.plan();
+            self.in_use.send_replace(InUse::default());
+            let back = worked.clone().filter(|worked| *worked != plan);
+            let mut problem = None;
+            let mut loaded = None;
+            for attempt in std::iter::once(plan.clone()).chain(back) {
+                match self.open(&attempt, &plan, &mut requests).await {
+                    Ok(Opened::Model(model)) => {
+                        loaded = Some((model, attempt));
+                        break;
+                    }
+                    Ok(Opened::Outdated) => {
+                        self.status.send_replace(ModelStatus::Pending);
+                        continue 'plans;
+                    }
+                    Ok(Opened::Abandoned) => return,
+                    Err(e) => {
+                        tracing::error!("llm failed to load: {e}");
+                        let problem = problem.get_or_insert(e.to_string());
+                        self.in_use.send_modify(|in_use| in_use.problem = Some(problem.clone()));
+                    }
+                }
+            }
+            let again = self.consent.try_again();
+            let goes_on = match loaded {
+                Some((model, attempt)) => {
+                    worked = Some(attempt.clone());
+                    let again = async {
+                        match problem {
+                            Some(_) => again.await,
+                            None => std::future::pending().await,
+                        }
+                    };
+                    self.status.send_replace(ModelStatus::Ready);
+                    self.serve(model, attempt.config, &plan, again, &mut requests).await
+                }
+                None => {
+                    let error = problem.unwrap_or_default();
+                    self.status.send_replace(ModelStatus::Failed { error: error.clone() });
+                    self.refuse(&error, &plan, again, &mut requests).await
+                }
+            };
+            if !goes_on {
+                return;
+            }
+        }
+    }
+
+    /// Run requests until `again` or the settings ask for another model, and free this one.
+    /// Returns false if no more can come.
+    async fn serve(
+        &self,
+        model: LlamaModel,
+        config: LlmConfig,
+        plan: &Plan,
+        again: impl Future<Output = ()>,
+        requests: &mut mpsc::Receiver<Request>,
+    ) -> bool {
+        let (next, queue) = mpsc::channel(1);
+        let served = tokio::task::spawn_blocking(move || serve(&model, &config, queue));
+        let mut again = std::pin::pin!(again);
+        let mut outdated = std::pin::pin!(self.outdated(plan));
+        let goes_on = loop {
+            let request = async {
+                let place = next.reserve().await.ok()?;
+                Some((place, requests.recv().await?))
+            };
+            tokio::select! {
+                biased;
+                () = &mut outdated => break true,
+                () = &mut again => break true,
+                request = request => match request {
+                    Some((place, request)) => place.send(request),
+                    None => break false,
+                },
+            }
+        };
+        if goes_on {
+            self.status.send_replace(ModelStatus::Pending);
+        }
+        drop(next);
+        if let Err(e) = served.await {
+            tracing::error!("llm stopped: {e}");
+        }
+        goes_on
+    }
+
+    /// Like [`Task::serve`], without a model.
+    async fn refuse(
+        &self,
+        error: &str,
+        plan: &Plan,
+        again: impl Future<Output = ()>,
+        requests: &mut mpsc::Receiver<Request>,
+    ) -> bool {
+        let mut again = std::pin::pin!(again);
+        let mut outdated = std::pin::pin!(self.outdated(plan));
+        loop {
+            tokio::select! {
+                () = &mut outdated => break,
+                () = &mut again => break,
+                request = requests.recv() => match request {
+                    Some(request) => request.refuse(error),
+                    None => return false,
+                },
+            }
+        }
+        self.status.send_replace(ModelStatus::Pending);
+        true
+    }
+
+    /// Load the model that `attempt` names, or one of the default ones. `plan` is what the
+    /// user wants, which may be another one.
+    async fn open(
+        &self,
+        attempt: &Plan,
+        plan: &Plan,
+        requests: &mut mpsc::Receiver<Request>,
+    ) -> Result<Opened> {
+        device::check_processor()?;
+        let config = &attempt.config;
+        if let Some(Wanted { id, source }) = &attempt.model {
+            let missing = || Error::Llm(format!("there is no model `{id}`"));
+            let source = source.as_ref().ok_or_else(missing)?;
+            return self.fetch_and_load(config, id, source, false, plan, requests).await;
+        }
+        let room = || {
+            backend();
+            GraphicsCard::find().is_some_and(|card| card.has_room_for(LARGE_MODEL_SIZE))
+        };
+        // Starting the graphics driver takes a while.
+        if config.gpu_layers != Some(0) && blocking(room).await? {
+            let (id, source) = (LARGE_MODEL, Source::Download(LlmConfig::large_model()));
+            // Without the card this one is too slow, and it may not even have been downloaded.
+            match self.fetch_and_load(config, id, &source, true, plan, requests).await {
+                Err(e) => tracing::warn!("using the smaller model: {e}"),
+                opened => return opened,
+            }
+        }
+        let (id, source) = (DEFAULT_MODEL, Source::Download(LlmConfig::default_model()));
+        self.fetch_and_load(config, id, &source, false, plan, requests).await
+    }
+
+    /// Load a model, which is downloaded first if its file is missing. With `card_only` this
+    /// fails if it cannot run on the graphics card.
+    async fn fetch_and_load(
+        &self,
+        config: &LlmConfig,
+        id: &str,
+        source: &Source,
+        card_only: bool,
+        plan: &Plan,
+        requests: &mut mpsc::Receiver<Request>,
+    ) -> Result<Opened> {
+        self.in_use.send_modify(|in_use| in_use.id = Some(id.to_owned()));
+        if let Source::Download(file) = source {
+            let files = std::slice::from_ref(file);
+            let stop = self.outdated(plan);
+            let fetched = self.consent.ensure_files(files, &config.model_dir, &self.status, stop);
+            tokio::select! {
+                fetched = fetched => match fetched {
+                    Some(fetched) => fetched?,
+                    None => return Ok(Opened::Outdated),
+                },
+                () = refuse_while_waiting(self.status.subscribe(), requests) => {
+                    return Ok(Opened::Abandoned);
+                }
+            };
+        }
+        self.status.send_replace(ModelStatus::Loading);
+        let (config, path) = (config.clone(), source.path(&config.model_dir));
+        blocking(move || load(&config, &path, card_only)).await?.map(Opened::Model)
     }
 }
 
-/// Load the model that `config` names, or one of the default ones.
-async fn open(
-    config: &LlmConfig,
-    consent: &Consent,
-    status: &watch::Sender<ModelStatus>,
-) -> Result<LlamaModel> {
-    device::check_processor()?;
-    if let Some(model) = &config.model {
-        return fetch_and_load(config, model, false, consent, status).await;
-    }
-    let room = || {
-        backend();
-        GraphicsCard::find().is_some_and(|card| card.has_room_for(LARGE_MODEL_SIZE))
-    };
-    // Starting the graphics driver takes a while.
-    if config.gpu_layers != Some(0) && blocking(room).await? {
-        // Without the card this one is too slow, and it may not even have been downloaded.
-        match fetch_and_load(config, &LlmConfig::large_model(), true, consent, status).await {
-            Err(e) => tracing::warn!("using the smaller model: {e}"),
-            loaded => return loaded,
+/// Refuse requests while the user has yet to agree to a download: that can take forever.
+/// Resolves if no more can come.
+async fn refuse_while_waiting(
+    mut status: watch::Receiver<ModelStatus>,
+    requests: &mut mpsc::Receiver<Request>,
+) {
+    let waits = |s: &ModelStatus| matches!(s, ModelStatus::NotDownloaded { .. });
+    while status.wait_for(waits).await.is_ok() {
+        tokio::select! {
+            request = requests.recv() => match request {
+                Some(request) => request.refuse(NOT_DOWNLOADED),
+                None => return,
+            },
+            _ = status.wait_for(|s| !waits(s)) => {}
         }
     }
-    fetch_and_load(config, &LlmConfig::default_model(), false, consent, status).await
-}
-
-/// Load a model, which is downloaded first if its file is missing. With `card_only` this
-/// fails if it cannot run on the graphics card.
-async fn fetch_and_load(
-    config: &LlmConfig,
-    model: &ModelFile,
-    card_only: bool,
-    consent: &Consent,
-    status: &watch::Sender<ModelStatus>,
-) -> Result<LlamaModel> {
-    let files = std::slice::from_ref(model);
-    let paths = consent.ensure_files(files, &config.model_dir, status).await?;
-    let path = paths.into_iter().next().expect("one path for one file");
-    status.send_replace(ModelStatus::Loading);
-    let config = config.clone();
-    blocking(move || load(&config, &path, card_only)).await?
+    std::future::pending().await
 }
 
 async fn blocking<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> Result<T> {
@@ -271,10 +633,12 @@ fn load(config: &LlmConfig, path: &Path, card_only: bool) -> Result<LlamaModel> 
         let params = device::params(card, config.gpu_layers)?;
         let model = LlamaModel::load_from_file(backend(), path, &params)
             .map_err(|e| Error::Llm(format!("loading {}: {e}", path.display())))?;
+        // This needs memory as well.
+        let mut context = new_context(&model, config)?;
         if card.is_some() {
-            // This needs graphics memory as well.
-            warm_up(&mut new_context(&model, config)?)?;
+            warm_up(&mut context)?;
         }
+        drop(context);
         Ok(model)
     };
     match load_on(card.as_ref()) {

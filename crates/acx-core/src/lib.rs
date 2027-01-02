@@ -2,6 +2,7 @@
 //!
 //! * [`LocalDocManager`]: libSQL/SQLite with FTS5 search.
 //! * [`LocalHistoryManager`]: libSQL/SQLite with FTS5 search.
+//! * [`LocalSettingsManager`]: libSQL/SQLite.
 //! * [`LocalActionManager`]: in-memory libSQL with FTS5 search.
 //! * [`LocalPluginManager`]: plugins in this process, with [`DocPlugin`],
 //!   [`ActionPlugin`] and [`HistoryPlugin`] built in.
@@ -26,6 +27,7 @@ pub mod manager;
 pub mod models;
 pub mod plugins;
 mod schema;
+pub mod settings;
 pub mod transcription;
 
 pub use acx_surface::*;
@@ -37,4 +39,5 @@ pub use docs::LocalDocManager;
 pub use history::LocalHistoryManager;
 pub use manager::{LocalManager, ManagerConfig};
 pub use models::ModelFile;
+pub use settings::LocalSettingsManager;
 pub use plugins::{ActionPlugin, DocPlugin, HistoryPlugin, LocalPluginManager};

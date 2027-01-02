@@ -16,6 +16,7 @@ use crate::llm::{LLMManager, UnavailableLLM};
 use crate::plugins::{
     assistant_settings, builtin, load_listed, LocalPluginManager, Plugin, PluginFolders, PluginManager,
 };
+use crate::settings::{LocalSettingsManager, SettingsManager};
 use crate::transcription::{TranscriptionManager, UnavailableTranscriber};
 use crate::Result;
 
@@ -79,6 +80,7 @@ pub struct LocalManager {
     transcription: Arc<dyn TranscriptionManager>,
     commands: Arc<dyn CommandManager>,
     history: Arc<dyn HistoryManager>,
+    settings: Arc<dyn SettingsManager>,
 }
 
 impl LocalManager {
@@ -105,6 +107,7 @@ impl LocalManager {
         let docs: Arc<dyn DocManager> = Arc::new(LocalDocManager::open(&config.db_path).await?);
         let history: Arc<dyn HistoryManager> =
             Arc::new(LocalHistoryManager::open(&config.db_path).await?);
+        let settings = Arc::new(LocalSettingsManager::open(&config.db_path).await?);
         let actions: Arc<dyn ActionManager> = Arc::new(LocalActionManager::open(Vec::new()).await?);
         let plugins = Arc::new(LocalPluginManager::with_folders(
             actions.clone(),
@@ -113,7 +116,7 @@ impl LocalManager {
 
         #[cfg(feature = "llm")]
         let llm: Arc<dyn LLMManager> = match config.llm {
-            Some(c) => Arc::new(crate::llm::LocalLLMManager::start(c)),
+            Some(c) => Arc::new(crate::llm::LocalLLMManager::start_with(c, settings.subscribe())),
             None => Arc::new(UnavailableLLM("the LLM is disabled".into())),
         };
         #[cfg(not(feature = "llm"))]
@@ -122,7 +125,9 @@ impl LocalManager {
 
         #[cfg(feature = "transcription")]
         let transcription: Arc<dyn TranscriptionManager> = match config.transcription {
-            Some(c) => Arc::new(crate::transcription::LocalTranscriptionManager::start(c)),
+            Some(c) => Arc::new(
+                crate::transcription::LocalTranscriptionManager::start_with(c, settings.subscribe()),
+            ),
             None => Arc::new(UnavailableTranscriber("transcription is disabled".into())),
         };
         #[cfg(not(feature = "transcription"))]
@@ -130,8 +135,15 @@ impl LocalManager {
             "built without the `transcription` feature".into(),
         ));
 
-        let manager =
-            Self::from_parts(docs, history, actions, plugins.clone(), llm, transcription);
+        let manager = Self::from_parts(
+            docs,
+            history,
+            settings,
+            actions,
+            plugins.clone(),
+            llm,
+            transcription,
+        );
         let internal = internal(&manager);
         plugins.reserve(internal.iter().map(|plugin| plugin.get_config().name));
         plugins.use_assistant(assistant_settings(&config.plugins.plugins));
@@ -150,6 +162,7 @@ impl LocalManager {
     pub fn from_parts(
         docs: Arc<dyn DocManager>,
         history: Arc<dyn HistoryManager>,
+        settings: Arc<dyn SettingsManager>,
         actions: Arc<dyn ActionManager>,
         plugins: Arc<dyn PluginManager>,
         llm: Arc<dyn LLMManager>,
@@ -169,6 +182,7 @@ impl LocalManager {
             transcription,
             commands: Arc::new(commands),
             history,
+            settings,
         }
     }
 }
@@ -200,5 +214,9 @@ impl Manager for LocalManager {
 
     fn history(&self) -> Arc<dyn HistoryManager> {
         self.history.clone()
+    }
+
+    fn settings(&self) -> Arc<dyn SettingsManager> {
+        self.settings.clone()
     }
 }

@@ -101,6 +101,7 @@ pub trait TranscriptionManager: Send + Sync {
     async fn status(&self) -> ModelStatus;
 
     /// Download the model, if its status is `NotDownloaded`. The user has to have agreed.
+    /// Tries again if it is `Failed`.
     async fn download(&self) -> Result<()> {
         Ok(())
     }

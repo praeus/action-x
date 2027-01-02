@@ -6,6 +6,8 @@ mod device;
 #[cfg(feature = "llm")]
 mod grammar;
 #[cfg(feature = "llm")]
+mod hugging_face;
+#[cfg(feature = "llm")]
 mod local;
 
 pub use acx_surface::llm::*;

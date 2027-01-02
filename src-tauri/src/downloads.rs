@@ -1,16 +1,29 @@
 //! Downloading the models with the user's agreement, and on Android also while the app is
 //! not on screen. `Downloads.kt` is the other half of that.
 
+use serde::Deserialize;
 use tauri::plugin::{Builder, TauriPlugin};
 use tauri::{AppHandle, Manager as _, Wry};
 
 use crate::AppState;
 
-/// Start the downloads that wait for the user's agreement.
-pub async fn start(app: &AppHandle) -> acx_core::Result<()> {
+#[derive(Clone, Copy, PartialEq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Model {
+    Llm,
+    Transcription,
+}
+
+/// Start the download that waits for the user's agreement, or try again after a failure:
+/// for one model, or for all.
+pub async fn start(app: &AppHandle, model: Option<Model>) -> acx_core::Result<()> {
     let manager = app.state::<AppState>().0.clone();
-    manager.llm().download().await?;
-    manager.transcription().download().await?;
+    if model != Some(Model::Transcription) {
+        manager.llm().download().await?;
+    }
+    if model != Some(Model::Llm) {
+        manager.transcription().download().await?;
+    }
     #[cfg(target_os = "android")]
     android::keep_alive(app, manager).await;
     Ok(())

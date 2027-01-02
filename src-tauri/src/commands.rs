@@ -8,8 +8,8 @@ use std::path::PathBuf;
 use acx_env::Variables;
 use acx_core::{
     Action, ActionHit, ActionQuery, AllowedAction, AllowedActions, AllowedHosts, Answer,
-    AssistantSettings, AudioClip, Document, GenerateOptions, HistoryEntry, HistoryQuery, ListQuery,
-    ModelStatus, Page, PluginInfo, PluginSettings, Scope, SearchHit, Transcript,
+    AssistantSettings, AudioClip, Document, FoundModel, GenerateOptions, HistoryEntry, HistoryQuery, ListQuery, LlmModels,
+    ModelStatus, Page, PluginInfo, PluginSettings, Scope, SearchHit, Settings, Transcript,
 };
 use futures::StreamExt;
 use serde::Serialize;
@@ -17,6 +17,7 @@ use serde_json::{json, Map, Value};
 use tauri::ipc::Channel;
 use tauri::State;
 
+use crate::downloads::Model;
 use crate::{AppState, Env, Secrets};
 
 type Result<T> = std::result::Result<T, acx_core::Error>;
@@ -404,6 +405,28 @@ pub async fn history_clear(state: State<'_, AppState>) -> Result<u64> {
     state.0.history().clear().await
 }
 
+// ----- settings ----------------------------------------------------------
+//
+// Only here: no plugin can read or change them.
+
+#[tauri::command]
+pub async fn settings_get(state: State<'_, AppState>) -> Result<Settings> {
+    state.0.settings().get().await
+}
+
+/// Change the settings that `patch` has, such as `{"llm": {"threads": 4}}`. Null restores a
+/// default. Returns all of them.
+#[tauri::command]
+pub async fn settings_update(state: State<'_, AppState>, patch: Value) -> Result<Settings> {
+    state.0.settings().update(patch).await
+}
+
+/// Restore all defaults.
+#[tauri::command]
+pub async fn settings_reset(state: State<'_, AppState>) -> Result<Settings> {
+    state.0.settings().reset().await
+}
+
 // ----- env ---------------------------------------------------------------
 //
 // `plugin` is the one that owns the variables, or `global` for those that every plugin
@@ -469,10 +492,11 @@ pub async fn secret_delete(
 
 // ----- models ------------------------------------------------------------
 
-/// Download the models whose status is `not_downloaded`. The user has to have agreed.
+/// Download a model whose status is `not_downloaded`, or try again if it is `failed`:
+/// `llm` or `transcription`, or both if left out. The user has to have agreed.
 #[tauri::command]
-pub async fn models_download(app: tauri::AppHandle) -> Result<()> {
-    crate::downloads::start(&app).await
+pub async fn models_download(app: tauri::AppHandle, model: Option<Model>) -> Result<()> {
+    crate::downloads::start(&app, model).await
 }
 
 // ----- llm ---------------------------------------------------------------
@@ -480,6 +504,27 @@ pub async fn models_download(app: tauri::AppHandle) -> Result<()> {
 #[tauri::command]
 pub async fn llm_status(state: State<'_, AppState>) -> Result<ModelStatus> {
     Ok(state.0.llm().status().await)
+}
+
+/// The models that the settings can name.
+#[tauri::command]
+pub async fn llm_models(state: State<'_, AppState>) -> Result<LlmModels> {
+    state.0.llm().models().await
+}
+
+/// The models behind a link to Hugging Face, to add to the settings.
+#[tauri::command]
+pub async fn llm_find_models(
+    state: State<'_, AppState>,
+    link: String,
+) -> Result<Vec<FoundModel>> {
+    state.0.llm().find_models(&link).await
+}
+
+/// Delete the downloaded file of a model that is not in use. Returns whether there was one.
+#[tauri::command]
+pub async fn llm_delete_model(state: State<'_, AppState>, id: String) -> Result<bool> {
+    state.0.llm().delete_model(&id).await
 }
 
 #[tauri::command]

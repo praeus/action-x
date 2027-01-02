@@ -84,12 +84,48 @@ impl GenerateOptions {
     }
 }
 
+/// A model that can be chosen in the [settings](crate::LlmSettings::model).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ModelInfo {
+    pub id: String,
+    pub name: String,
+    /// In bytes, if known.
+    pub size: Option<u64>,
+    /// Its file is there.
+    pub downloaded: bool,
+    /// Added by the user.
+    pub custom: bool,
+}
+
+/// The models to choose from, and which one is used.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct LlmModels {
+    pub items: Vec<ModelInfo>,
+    /// The `id` of the one that is loaded, or is being downloaded or loaded.
+    pub active: Option<String>,
+    /// Why that is not the chosen one.
+    pub problem: Option<String>,
+    /// Whether models can run on a graphics card in this build of the app.
+    pub graphics_card: bool,
+}
+
+/// A GGUF file that can be added to the settings as a
+/// [`CustomModel`](crate::CustomModel).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct FoundModel {
+    pub name: String,
+    pub url: String,
+    /// In bytes.
+    pub size: u64,
+}
+
 #[async_trait]
 pub trait LLMManager: Send + Sync {
     /// Where the model is in downloading and loading.
     async fn status(&self) -> ModelStatus;
 
     /// Download the model, if its status is `NotDownloaded`. The user has to have agreed.
+    /// Tries again if it is `Failed`, or if another model than the chosen one is used.
     async fn download(&self) -> Result<()> {
         Ok(())
     }
@@ -101,6 +137,23 @@ pub trait LLMManager: Send + Sync {
     /// Generate a response as a stream of text pieces. Requests made before the
     /// model is ready wait for it. Requests run one at a time, in order.
     async fn prompt_stream(&self, prompt: &str, options: GenerateOptions) -> Result<TokenStream>;
+
+    /// The models that can be chosen in the settings.
+    async fn models(&self) -> Result<LlmModels> {
+        Ok(LlmModels::default())
+    }
+
+    /// The GGUF files that a link to Hugging Face leads to: one, or those of a repository.
+    /// Files that are only a part of a model are left out.
+    async fn find_models(&self, _link: &str) -> Result<Vec<FoundModel>> {
+        Err(Error::Unavailable("there is no local language model".into()))
+    }
+
+    /// Delete the downloaded file of a model that is neither chosen nor in use. Files
+    /// outside the models folder are left alone. Returns whether there was one.
+    async fn delete_model(&self, _id: &str) -> Result<bool> {
+        Err(Error::Unavailable("there is no local language model".into()))
+    }
 
     /// Generate a whole response.
     async fn prompt(&self, prompt: &str, options: GenerateOptions) -> Result<String> {
