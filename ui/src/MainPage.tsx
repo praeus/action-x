@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 
+import logo from "../../assets/app-icon.svg";
 import {
   actionGet,
   assistantGet,
@@ -217,7 +218,10 @@ export function MainPage({ models, visible }: Props) {
   const waits = [models.llm, models.transcription].some((s) => s?.state === "not_downloaded");
   return (
     <>
-      <h1>Action X</h1>
+      <h1 className="brand">
+        <img src={logo} alt="" />
+        Action X
+      </h1>
       <form className="ask" onSubmit={find}>
         {replyTo && (
           <p className="reply">
