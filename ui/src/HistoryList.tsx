@@ -1,14 +1,15 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, type ReactNode } from "react";
 
 import type { HistoryEntry, HistoryState } from "./api";
 import { readableTime } from "./format";
 import { Icon } from "./Icon";
 import { readableError } from "./messages";
+import { Processing } from "./Processing";
 import { Prose } from "./Prose";
 import type { History } from "./useHistory";
 
-const STATES: Record<HistoryState, string> = {
-  finding: "Thinking…",
+const STATES: Record<HistoryState, ReactNode> = {
+  finding: <Processing />,
   no_action: "No action found",
   answered: "The model's own answer: it can be wrong, and nothing was done or looked up",
   proposed: "Not run",
