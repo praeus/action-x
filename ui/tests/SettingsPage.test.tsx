@@ -97,6 +97,10 @@ test("models are added from a link and from a file, and removed", async () => {
   await user.click(screen.getByText("Choose a file"));
   const second = { id: "small-2", name: "small", size: 5, source: { file: "/m/small.gguf" } };
   await waitFor(() => expect(settings.llm.custom_models).toEqual([first, second]));
+  // The same file again is not a second model, but the list is asked for anew.
+  await user.click(screen.getByText("Choose a file"));
+  await waitFor(() => expect(calls.at(-1)).toEqual(update({})));
+  expect(settings.llm.custom_models).toEqual([first, second]);
 
   models.items.push({ id: "My-Model", name: "My Model", size: 2e9, downloaded: false, custom: true });
   await user.click(screen.getByLabelText(/^Small/));
