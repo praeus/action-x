@@ -4,8 +4,8 @@ import type { Input, JsonSchema, Proposal } from "../src/api";
 import { fieldsOf, inputOf, textsOf } from "../src/fields";
 
 function proposal(schema: JsonSchema, input: Input = {}, missing: string[] = []): Proposal {
-  const action = { namespace: "n", name: "a", description: "", read_only: false };
-  return { action: { ...action, input_schema: schema }, input, missing, from_result: [] };
+  const about = { description: "", phrases: [], read_only: false, output_schema: null };
+  return { action: { namespace: "n", name: "a", ...about, input_schema: schema }, input, missing, from_result: [] };
 }
 
 const SCHEMA = {
@@ -29,6 +29,7 @@ test("required parameters come first, and those that are hard to check are folde
     name: "title",
     note: "What it is called",
     control: { kind: "text" },
+    required: true,
     missing: true,
     shown: true,
   });

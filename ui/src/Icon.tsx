@@ -11,6 +11,8 @@ const PATHS = {
   reply: "M10 8V4l-7 7 7 7v-4c5 0 8 1.500 11 6-.5-7-4-12-11-12Z",
   delete: "M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v5M14 11v5",
   close: "M6 6l12 12M18 6 6 18",
+  menu: "M4 7h16M4 12h16M4 17h16",
+  actions: "M13 3 5 14h6l-1 7 8-11h-6Z",
 };
 
 export type IconName = keyof typeof PATHS;

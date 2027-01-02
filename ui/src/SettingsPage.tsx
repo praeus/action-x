@@ -15,10 +15,10 @@ import {
   type SettingsPatch,
 } from "./api";
 import { modelError } from "./format";
-import { Icon } from "./Icon";
 import { ModelButton } from "./ModelButton";
 import { readableError } from "./messages";
 import { AddModel, ModelList } from "./ModelSettings";
+import { PageHeader } from "./PageHeader";
 import { Prose } from "./Prose";
 import type { Models } from "./useModels";
 
@@ -87,13 +87,8 @@ export function SettingsPage({ models, onClose }: Props) {
   }, [state, settings, turn]);
 
   return (
-    <div className="settings">
-      <header>
-        <button className="plain" aria-label="Back" title="Back" onClick={onClose}>
-          <Icon name="back" />
-        </button>
-        <h1>Settings</h1>
-      </header>
+    <div className="page">
+      <PageHeader onBack={onClose}>Settings</PageHeader>
       <p role="status" className={error ? "error" : undefined}>
         <Prose text={error ?? note ?? ""} />
       </p>

@@ -217,11 +217,38 @@ button.corner {
   background: Canvas;
 }
 
+button.corner.right {
+  left: auto;
+  right: 0.75rem;
+}
+
+#menu {
+  inset: auto 0.75rem 4.25rem auto;
+  min-width: 11rem;
+  margin: 0;
+  padding: 0.35rem;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: Canvas;
+  color: CanvasText;
+  box-shadow: 0 4px 16px #0004;
+}
+
+#menu button {
+  width: 100%;
+  min-height: 2.75rem;
+  justify-content: flex-start;
+}
+
+#menu button:hover, .actions button:hover {
+  background: var(--soft);
+}
+
 [aria-label="History"] {
   margin-top: 2rem;
 }
 
-.history, .models {
+.history, .models, .actions {
   list-style: none;
   margin: 0;
   padding: 0;
@@ -253,17 +280,17 @@ button.corner {
   margin-left: auto;
 }
 
-.settings header {
+.page > header {
   display: flex;
   align-items: center;
   gap: 0.5rem;
 }
 
-.settings header h1 {
+.page > header h1 {
   margin: 0;
 }
 
-.settings > :is(section, details) {
+.page > :is(section, details) {
   border-top: 1px solid var(--line);
   padding: 1rem 0;
   margin: 0;
@@ -274,7 +301,7 @@ summary {
   padding: 0.35rem 0;
 }
 
-.settings > details > summary {
+.page > details > summary {
   font-size: 1.1rem;
   font-weight: 600;
 }
@@ -298,6 +325,18 @@ summary {
 
 .models li > span:first-child, .models label > span {
   overflow-wrap: anywhere;
+}
+
+.actions button {
+  width: 100%;
+  padding: 0.6rem 0.5rem;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+
+.actions .name {
+  display: block;
+  font-weight: 600;
 }
 
 .panel {
