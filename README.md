@@ -460,7 +460,7 @@ on Android 14 and later, else as a foreground service (`src-tauri/src/downloads.
 Builds with the feature `vulkan` run the model on the graphics card if it fits in the
 card's free memory, else on the processor. With about 7 GB free the default model is
 Qwen3.5-9B Q4_K_M (~5.7 GB), which picks the right action more often. This is decided on
-every start, so the app may download both models. If the larger one cannot be downloaded or
+every start, so the app may download and keep both models. If the larger one cannot be downloaded or
 does not run on the card, the app uses the other. The first start on a card can take half a
 minute longer, while its driver compiles shaders. `LlmConfig` can set the model and the
 number of layers on the card instead.
@@ -468,6 +468,12 @@ number of layers on the card instead.
 When the settings ask for another model, the current request is finished first, and later
 ones wait for the new model. If that one cannot be downloaded or loaded, the one before is
 loaded again, and `models()` says why under `problem`. `download()` then tries once more.
+
+Once the chosen model works, the downloads of the others are deleted, and so are unfinished
+ones. With `auto`, both models that it may use are kept. Android's copies of picked files
+are deleted when another model takes over from them, or when they are taken off the list, as
+a reset does. Until the new model works there has to be room for both. Files of the user's
+elsewhere are never deleted. None of this happens if `LlmConfig` sets the model.
 
 `find_models(link)` lists the models behind a link to a repository, folder or file on
 Hugging Face, to be added to `llm.custom_models`. They have to be public, and one GGUF file

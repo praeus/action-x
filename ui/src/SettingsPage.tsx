@@ -101,7 +101,10 @@ export function SettingsPage({ models, onClose }: Props) {
         <>
           <section>
             <h2>Language model</h2>
-            <p className="note">It works out which action you mean.</p>
+            <p className="note">
+              It works out which action you mean. When you choose another one, the download of the
+              one before is deleted once the new one works.
+            </p>
             <ModelList
               settings={settings}
               models={llm}
@@ -190,7 +193,7 @@ export function SettingsPage({ models, onClose }: Props) {
         <h2>Reset</h2>
         <p className="note">
           This restores the settings of the models and speech. Models you added are taken off the
-          list, but their files stay.
+          list, and downloads that are no longer needed are deleted.
         </p>
         <Confirmed
           label="Restore defaults"
