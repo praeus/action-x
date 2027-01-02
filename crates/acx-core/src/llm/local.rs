@@ -8,7 +8,7 @@
 use std::num::NonZeroU32;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 use async_trait::async_trait;
 use llama_cpp_2::context::params::LlamaContextParams;
@@ -27,7 +27,7 @@ use tokio_stream::wrappers::ReceiverStream;
 use super::device::{self, GraphicsCard};
 use super::grammar;
 use super::{GenerateOptions, LLMManager, TokenStream};
-use crate::models::{ensure_files, wait_ready};
+use crate::models::{check_downloaded, wait_ready, Consent};
 use crate::{Error, ModelFile, ModelStatus, Result};
 
 const SERVICE: &str = "llm";
@@ -51,6 +51,9 @@ pub struct LlmConfig {
     /// Layers to run on the graphics card, for builds with the feature `vulkan`.
     /// `None` runs all of them there if they fit in its free memory, else none.
     pub gpu_layers: Option<u32>,
+    /// Have the user agree before a file is downloaded: see [`ModelStatus::NotDownloaded`].
+    /// By default on Android, where it may cost them money.
+    pub ask_before_download: bool,
 }
 
 /// About how many bytes [`LlmConfig::large_model`] has.
@@ -66,11 +69,13 @@ impl LlmConfig {
                 "https://huggingface.co/unsloth/Qwen3.5-2B-GGUF/resolve/main/Qwen3.5-2B-Q4_K_M.gguf",
                 "Qwen3.5-2B-Q4_K_M.gguf",
             )
+            .with_size(1_300_000_000)
         } else {
             ModelFile::new(
                 "https://huggingface.co/unsloth/Qwen3.5-4B-GGUF/resolve/main/Qwen3.5-4B-Q4_K_M.gguf",
                 "Qwen3.5-4B-Q4_K_M.gguf",
             )
+            .with_size(2_700_000_000)
         }
     }
 
@@ -81,6 +86,7 @@ impl LlmConfig {
             "https://huggingface.co/unsloth/Qwen3.5-9B-GGUF/resolve/main/Qwen3.5-9B-Q4_K_M.gguf",
             "Qwen3.5-9B-Q4_K_M.gguf",
         )
+        .with_size(LARGE_MODEL_SIZE)
     }
 
     /// Qwen2.5 0.5B Instruct (Q4_K_M, ~490 MB). Quick to download, for tests, but it
@@ -99,6 +105,7 @@ impl LlmConfig {
             context_size: 4096,
             threads: None,
             gpu_layers: None,
+            ask_before_download: cfg!(target_os = "android"),
         }
     }
 
@@ -120,6 +127,7 @@ struct Request {
 pub struct LocalLLMManager {
     requests: mpsc::Sender<Request>,
     status: watch::Receiver<ModelStatus>,
+    consent: Arc<Consent>,
 }
 
 impl LocalLLMManager {
@@ -128,8 +136,9 @@ impl LocalLLMManager {
     pub fn start(config: LlmConfig) -> Self {
         let (status_tx, status) = watch::channel(ModelStatus::Pending);
         let (requests, rx) = mpsc::channel(64);
-        tokio::spawn(run(config, status_tx, rx));
-        Self { requests, status }
+        let consent = Arc::new(Consent::new(config.ask_before_download));
+        tokio::spawn(run(config, consent.clone(), status_tx, rx));
+        Self { requests, status, consent }
     }
 }
 
@@ -139,11 +148,17 @@ impl LLMManager for LocalLLMManager {
         self.status.borrow().clone()
     }
 
+    async fn download(&self) -> Result<()> {
+        self.consent.give(&self.status.borrow());
+        Ok(())
+    }
+
     async fn wait_ready(&self) -> Result<()> {
         wait_ready(self.status.clone(), SERVICE).await
     }
 
     async fn prompt_stream(&self, prompt: &str, options: GenerateOptions) -> Result<TokenStream> {
+        check_downloaded(&self.status.borrow())?;
         let (out, rx) = mpsc::channel(64);
         self.requests
             .send(Request {
@@ -170,10 +185,11 @@ fn backend() -> &'static LlamaBackend {
 
 async fn run(
     config: LlmConfig,
+    consent: Arc<Consent>,
     status: watch::Sender<ModelStatus>,
     mut requests: mpsc::Receiver<Request>,
 ) {
-    let model = match open(&config, &status).await {
+    let model = match open(&config, &consent, &status).await {
         Ok(model) => model,
         Err(e) => {
             tracing::error!("llm failed to load: {e}");
@@ -194,10 +210,14 @@ async fn run(
 }
 
 /// Load the model that `config` names, or one of the default ones.
-async fn open(config: &LlmConfig, status: &watch::Sender<ModelStatus>) -> Result<LlamaModel> {
+async fn open(
+    config: &LlmConfig,
+    consent: &Consent,
+    status: &watch::Sender<ModelStatus>,
+) -> Result<LlamaModel> {
     device::check_processor()?;
     if let Some(model) = &config.model {
-        return fetch_and_load(config, model, false, status).await;
+        return fetch_and_load(config, model, false, consent, status).await;
     }
     let room = || {
         backend();
@@ -206,12 +226,12 @@ async fn open(config: &LlmConfig, status: &watch::Sender<ModelStatus>) -> Result
     // Starting the graphics driver takes a while.
     if config.gpu_layers != Some(0) && blocking(room).await? {
         // Without the card this one is too slow, and it may not even have been downloaded.
-        match fetch_and_load(config, &LlmConfig::large_model(), true, status).await {
+        match fetch_and_load(config, &LlmConfig::large_model(), true, consent, status).await {
             Err(e) => tracing::warn!("using the smaller model: {e}"),
             loaded => return loaded,
         }
     }
-    fetch_and_load(config, &LlmConfig::default_model(), false, status).await
+    fetch_and_load(config, &LlmConfig::default_model(), false, consent, status).await
 }
 
 /// Load a model, which is downloaded first if its file is missing. With `card_only` this
@@ -220,9 +240,11 @@ async fn fetch_and_load(
     config: &LlmConfig,
     model: &ModelFile,
     card_only: bool,
+    consent: &Consent,
     status: &watch::Sender<ModelStatus>,
 ) -> Result<LlamaModel> {
-    let paths = ensure_files(std::slice::from_ref(model), &config.model_dir, status).await?;
+    let files = std::slice::from_ref(model);
+    let paths = consent.ensure_files(files, &config.model_dir, status).await?;
     let path = paths.into_iter().next().expect("one path for one file");
     status.send_replace(ModelStatus::Loading);
     let config = config.clone();

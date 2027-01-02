@@ -89,7 +89,13 @@ pub trait LLMManager: Send + Sync {
     /// Where the model is in downloading and loading.
     async fn status(&self) -> ModelStatus;
 
-    /// Resolve once the model is ready; fail if it could not be loaded.
+    /// Download the model, if its status is `NotDownloaded`. The user has to have agreed.
+    async fn download(&self) -> Result<()> {
+        Ok(())
+    }
+
+    /// Resolve once the model is ready; fail if it could not be loaded, or waits for the
+    /// user to agree to its download.
     async fn wait_ready(&self) -> Result<()>;
 
     /// Generate a response as a stream of text pieces. Requests made before the

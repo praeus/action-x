@@ -12,7 +12,7 @@ use sherpa_onnx::{OfflineRecognizer, OfflineRecognizerConfig, OfflineSenseVoiceM
 use tokio::sync::{mpsc, oneshot, watch};
 
 use super::{AudioClip, Transcript, TranscriptionManager};
-use crate::models::{ensure_files, wait_ready};
+use crate::models::{check_downloaded, wait_ready, Consent};
 use crate::{Error, ModelFile, ModelStatus, Result};
 
 const SERVICE: &str = "transcription";
@@ -32,6 +32,9 @@ pub struct TranscriberConfig {
     /// Inverse text normalization: punctuation and "twenty" -> "20".
     pub use_itn: bool,
     pub threads: i32,
+    /// Have the user agree before a file is downloaded: see [`ModelStatus::NotDownloaded`].
+    /// By default on Android, where it may cost them money.
+    pub ask_before_download: bool,
 }
 
 impl TranscriberConfig {
@@ -43,7 +46,8 @@ impl TranscriberConfig {
             model: ModelFile::new(
                 format!("{SENSE_VOICE_REPO}/model.int8.onnx"),
                 "sense-voice-2024-07-17/model.int8.onnx",
-            ),
+            )
+            .with_size(240_000_000),
             tokens: ModelFile::new(
                 format!("{SENSE_VOICE_REPO}/tokens.txt"),
                 "sense-voice-2024-07-17/tokens.txt",
@@ -51,6 +55,7 @@ impl TranscriberConfig {
             language: "auto".into(),
             use_itn: true,
             threads: 2,
+            ask_before_download: cfg!(target_os = "android"),
         }
     }
 }
@@ -63,6 +68,7 @@ struct Request {
 pub struct LocalTranscriptionManager {
     requests: mpsc::Sender<Request>,
     status: watch::Receiver<ModelStatus>,
+    consent: Arc<Consent>,
 }
 
 impl LocalTranscriptionManager {
@@ -71,8 +77,9 @@ impl LocalTranscriptionManager {
     pub fn start(config: TranscriberConfig) -> Self {
         let (status_tx, status) = watch::channel(ModelStatus::Pending);
         let (requests, rx) = mpsc::channel(16);
-        tokio::spawn(run(config, status_tx, rx));
-        Self { requests, status }
+        let consent = Arc::new(Consent::new(config.ask_before_download));
+        tokio::spawn(run(config, consent.clone(), status_tx, rx));
+        Self { requests, status, consent }
     }
 }
 
@@ -80,6 +87,11 @@ impl LocalTranscriptionManager {
 impl TranscriptionManager for LocalTranscriptionManager {
     async fn status(&self) -> ModelStatus {
         self.status.borrow().clone()
+    }
+
+    async fn download(&self) -> Result<()> {
+        self.consent.give(&self.status.borrow());
+        Ok(())
     }
 
     async fn wait_ready(&self) -> Result<()> {
@@ -90,6 +102,7 @@ impl TranscriptionManager for LocalTranscriptionManager {
         if clip.sample_rate == 0 {
             return Err(Error::Audio("sample rate is 0".into()));
         }
+        check_downloaded(&self.status.borrow())?;
         let (reply, rx) = oneshot::channel();
         self.requests
             .send(Request { clip, reply })
@@ -101,10 +114,11 @@ impl TranscriptionManager for LocalTranscriptionManager {
 
 async fn run(
     config: TranscriberConfig,
+    consent: Arc<Consent>,
     status: watch::Sender<ModelStatus>,
     mut requests: mpsc::Receiver<Request>,
 ) {
-    let recognizer = match load(&config, &status).await {
+    let recognizer = match load(&config, &consent, &status).await {
         Ok(recognizer) => {
             status.send_replace(ModelStatus::Ready);
             Ok(Arc::new(recognizer))
@@ -133,10 +147,11 @@ async fn run(
 
 async fn load(
     config: &TranscriberConfig,
+    consent: &Consent,
     status: &watch::Sender<ModelStatus>,
 ) -> Result<OfflineRecognizer> {
     let files = [config.model.clone(), config.tokens.clone()];
-    let paths = ensure_files(&files, &config.model_dir, status).await?;
+    let paths = consent.ensure_files(&files, &config.model_dir, status).await?;
     status.send_replace(ModelStatus::Loading);
 
     let mut recognizer_config = OfflineRecognizerConfig::default();

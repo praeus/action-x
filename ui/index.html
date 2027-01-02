@@ -25,7 +25,7 @@
       button:disabled { opacity: 0.55; cursor: default; }
       #ask { display: flex; gap: 0.5rem; }
       #ask input { flex: 1; min-width: 0; }
-      #proposal { border: 1px solid var(--line); border-radius: 8px; padding: 1rem; margin-top: 1rem; }
+      #proposal, #models { border: 1px solid var(--line); border-radius: 8px; padding: 1rem; margin-top: 1rem; }
       .field { display: block; margin-top: 0.75rem; }
       .field .name { display: block; font-weight: 600; }
       .field .note { font-weight: 400; opacity: 0.75; }
@@ -54,6 +54,11 @@
       </div>
     </form>
     <pre id="result" hidden></pre>
+    <div id="models" hidden>
+      <p id="models-text"></p>
+      <p class="error" id="models-error"></p>
+      <button class="main" id="download">Download</button>
+    </div>
     <footer>LLM: <code id="llm">…</code> · Transcription: <code id="asr">…</code></footer>
     <script>
       const invoke = window.__TAURI__?.core?.invoke;
@@ -246,15 +251,39 @@
         $("request").focus();
       });
 
+      /** Ask for the download of the models that wait for it. */
+      function offerDownload(statuses) {
+        const waiting = statuses.filter((s) => s.state === "not_downloaded");
+        const bytes = waiting.reduce((sum, s) => sum + s.size, 0);
+        const size = bytes >= 1e9 ? `${(bytes / 1e9).toFixed(1)} GB` : `${Math.round(bytes / 1e6)} MB`;
+        $("models-text").textContent = "Action X needs models that run on this device to understand you. "
+          + `The download is about ${size}, so Wi-Fi is best. It goes on while you use other apps.`;
+        $("models-error").textContent = waiting.map((s) => s.error).find(Boolean) ?? "";
+        $("models").hidden = waiting.length === 0;
+      }
+
+      $("download").addEventListener("click", async () => {
+        $("download").disabled = true;
+        try {
+          await invoke("models_download");
+        } catch (error) {
+          fail(error);
+        } finally {
+          $("download").disabled = false;
+        }
+      });
+
       async function poll() {
-        const show = (s) => s.state + (s.state === "downloading" && s.total
+        const show = (s) => s.state.replace("_", " ") + (s.state === "downloading" && s.total
           ? ` ${Math.round((100 * s.downloaded) / s.total)}%` : "");
         try {
           const llm = await invoke("llm_status");
           $("llm").textContent = show(llm);
           llmIsReady = llm.state === "ready";
           if (llmIsReady && $("message").textContent === WAITING) say("Thinking…");
-          $("asr").textContent = show(await invoke("transcription_status"));
+          const asr = await invoke("transcription_status");
+          $("asr").textContent = show(asr);
+          offerDownload([llm, asr]);
         } catch (error) {
           console.warn("no status:", error);
         }

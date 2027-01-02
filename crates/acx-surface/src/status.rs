@@ -7,6 +7,14 @@ use serde::{Deserialize, Serialize};
 pub enum ModelStatus {
     /// The background task has not started work yet.
     Pending,
+    /// Files are missing, and the user has to agree to their download: see `download` of
+    /// the model's manager.
+    NotDownloaded {
+        /// About how many bytes, or 0 if unknown.
+        size: u64,
+        /// Why the last try failed, if there was one.
+        error: Option<String>,
+    },
     /// Fetching model files. `total` is `None` when the server sends no length.
     Downloading {
         file: String,
