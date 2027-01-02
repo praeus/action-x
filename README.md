@@ -17,16 +17,17 @@ The project started as a copy of
 ## Layout
 
 ```
-crates/acx-surface/   the service surface: Manager, DocManager, ActionManager,
+crates/acx-surface/   the service surface: Manager, DocManager, HistoryManager, ActionManager,
                       PluginManager, LLMManager, TranscriptionManager,
                       CommandManager traits, their types and Error
                       (no native deps; share this with UIs, clients, other crates)
 crates/acx-core/      local implementations (no Tauri dependency); re-exports the surface
   src/manager.rs      LocalManager + ManagerConfig
   src/docs/           LocalDocManager (libSQL), field paths
+  src/history/        LocalHistoryManager (libSQL)
   src/actions/        LocalActionManager (in-memory libSQL)
-  src/plugins/        LocalPluginManager, and the built-in DocPlugin and
-                      ActionPlugin; wasm/ loads, runs and installs WASM plugins
+  src/plugins/        LocalPluginManager, and the built-in DocPlugin,
+                      ActionPlugin and HistoryPlugin; wasm/ loads, runs and installs WASM plugins
   src/config.rs       config.json
   src/llm/            LocalLLMManager (llama.cpp), and grammars from JSON Schemas
   src/commands/       LocalCommandManager
@@ -55,7 +56,7 @@ surface, so `acx_core::DocManager` and `acx_surface::DocManager` are the same
 trait.
 
 Everything is reached through `Manager`, whose sub-managers are trait objects:
-`docs()` → `DocManager`, `actions()` → `ActionManager`, `plugins()` →
+`docs()` → `DocManager`, `history()` → `HistoryManager`, `actions()` → `ActionManager`, `plugins()` →
 `PluginManager`, `llm()` → `LLMManager`, `transcription()` →
 `TranscriptionManager`, `commands()` → `CommandManager`. All methods are async (tokio). `LocalManager` runs
 them in-process; `LocalManager::from_parts` accepts any implementations, so a
@@ -102,6 +103,29 @@ prefix, results ranked by bm25 with a highlighted snippet.
 
 Read-modify-write methods run in an immediate transaction on a single
 connection, so concurrent `set_field`/`merge_upsert` calls never lose updates.
+
+### HistoryManager
+
+The requests to CommandManager, which records them here, and what came of them. They are
+kept in the table `history` of the same database file as documents, not encrypted, until
+the user deletes them.
+
+An entry has the `request`, the entry it is a `reply_to`, a `state` (`finding`,
+`no_action`, `proposed`, `running`, `done`, `failed` or `interrupted`), the `plugin` and
+`action`, the `input`, and the `result` or `error`. A result over 64 KB is cut, and its
+start kept as text. Entries that were `finding` or `running` when the app closed are
+`interrupted` at the next start.
+
+| | |
+|---|---|
+| Recording | `create`, `update` |
+| Queries | `get`, `list` and `search`, newest first, with offset/limit paging and a total count |
+| Deleting | `delete` (replies to it stay), `clear` |
+
+The built-in plugin `history` has the actions `get`, `list` and `search`, for requests
+such as "what did I ask about Bob". It leaves out unfinished entries, and has nothing that
+changes the history. `plugins.json` files written before this plugin existed do not list
+`history/*` under `assistant`, so the assistant cannot use it until that is added.
 
 ### ActionManager
 
@@ -181,8 +205,8 @@ a plugin, with its own `allowed_actions` and `allowed_hosts`, but it has no name
   `secrets` fail for it even if it is allowed them.
 - A plugin's action that it runs is still limited to what that plugin may use.
 
-By default it may use `docs/*`, `http/*`, `browser/*`, `forms/*`, `env/get` and
-`env/list`, and no hosts. No plugin can be named `assistant`.
+By default it may use `docs/*`, `http/*`, `browser/*`, `forms/*`, `history/*`,
+`env/get` and `env/list`, and no hosts. No plugin can be named `assistant`.
 
 **Documents.** A plugin reads and writes documents by running the actions of
 `docs`. These act for whoever runs them, so `gmail/send_mail` reaches documents
@@ -427,11 +451,12 @@ answer. With `choices` it is one of the given texts. Models that can think befor
 
 ### CommandManager
 
-`propose(request)` finds the action for a request such as "email Bob that I'm late". It
-returns the action with its input and the names of the required parameters that the
-request does not give, or nothing if no action fits. It runs nothing: once the user has
-filled in what is missing and has confirmed, pass the action to
-`PluginManager::exec_as_assistant`.
+`propose(request, reply_to)` finds the action for a request such as "email Bob that I'm
+late". It returns the action with its input and the names of the required parameters that
+the request does not give, or no proposal if no action fits. It runs nothing: once the user
+has filled in what is missing and has confirmed, `run(entry, input, confirmed)` runs the
+action, with the limits of `PluginManager::exec_as_assistant`. `entry` is the request in
+HistoryManager, which `propose` returns. Both record there what came of it.
 
 1. The LLM writes two to four search queries.
 2. ActionManager searches for those and for the request itself, among the actions that
@@ -442,13 +467,20 @@ filled in what is missing and has confirmed, pass the action to
 5. Values that share no word with the request were made up. Optional ones are dropped,
    and required ones count as missing.
 
+A request stands on its own, unless it is a reply to a history entry. Then the model also
+sees that entry: its request, action and input, and the first 1,500 characters of its
+result. It does not see what that entry was a reply to. The earlier action is always among
+those it picks from, and values may come from the earlier entry. A result can be text that
+somebody else wrote, so `from_result` names the parameters with words that are not from the
+user. Show those to the user before running even a `read_only` action.
+
 One request gives one action. The check in the last step knows English only.
 `tools/command-bench` measures all this with sample requests; run it after changing the
 prompts, the search or the model:
 
 ```
 cd tools/command-bench
-cargo run --release -- path/to/model.gguf --app        # and once more with --new
+cargo run --release -- path/to/model.gguf --app        # and once more with --new, --check and --reply
 ```
 
 ### TranscriptionManager
@@ -468,7 +500,7 @@ Models are downloaded to the models folder and loaded from it: see
 `schema_put/get/delete/list`, `doc_create/get/set/get_field/set_field/
 remove_field/merge_upsert/exists/delete/verify/list/search`,
 `action_get/list/search`, `plugin_list`, `plugin_exec`, `plugin_install`,
-`command_propose`, `command_run`, `assistant_get/set`,
+`command_propose`, `command_run`, `history_list/search/delete/clear`, `assistant_get/set`,
 `env_list/set/delete`, `secret_set/exists/delete`, `models_download`, `llm_status`,
 `llm_prompt`, `llm_prompt_stream` (streams `{event: "token" | "done" |
 "error"}` over a `Channel`), `transcription_status`, `transcribe` (samples +
@@ -487,8 +519,9 @@ const page = await invoke("doc_search", { namespace: "notes", text: "hi", query:
 const hits = await invoke("action_search", { text: "send an email to Bob", query: { match: "any" } });
 const doc = await invoke("plugin_exec", { plugin: "docs", action: "create", input: { contents: { title: "Hi" } } });
 const found = await invoke("command_propose", { request: "save a note that says hi" });
-// { action, input, missing }, or null. Show it to the user, and then:
-await invoke("command_run", { plugin: found.action.namespace, action: found.action.name, input: found.input, confirmed: true });
+// { entry, proposal: { action, input, missing, from_result } }, or proposal: null.
+// Show it to the user, and then:
+await invoke("command_run", { entry: found.entry, input: found.proposal.input, confirmed: true });
 const onEvent = new Channel();
 onEvent.onmessage = (m) => m.event === "token" && console.log(m.data);
 await invoke("llm_prompt_stream", { prompt: "Hello", onEvent });

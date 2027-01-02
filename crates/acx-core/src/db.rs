@@ -1,9 +1,47 @@
 //! Query helpers shared by the managers that store their data in libSQL.
 
-use libsql::{Connection, Value as SqlValue};
+use std::path::Path;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use libsql::{Connection, Database, Value as SqlValue};
 
 use crate::docs::MAX_PAGE_SIZE;
 use crate::{Error, Result};
+
+/// Open (or create) a database file. Keep the database for as long as the connection.
+pub async fn open(path: &Path) -> Result<(Database, Connection)> {
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            tokio::fs::create_dir_all(parent).await?;
+        }
+    }
+    let db = libsql::Builder::new_local(path).build().await?;
+    let conn = connect(&db).await?;
+    // PRAGMAs that report a value return a row, so go through query().
+    conn.query("PRAGMA journal_mode = WAL", ()).await?;
+    Ok((db, conn))
+}
+
+/// A private, throwaway in-memory database.
+pub async fn open_in_memory() -> Result<(Database, Connection)> {
+    let db = libsql::Builder::new_local(":memory:").build().await?;
+    let conn = connect(&db).await?;
+    Ok((db, conn))
+}
+
+async fn connect(db: &Database) -> Result<Connection> {
+    let conn = db.connect()?;
+    conn.query("PRAGMA busy_timeout = 5000", ()).await?;
+    conn.execute("PRAGMA foreign_keys = ON", ()).await?;
+    Ok(conn)
+}
+
+pub fn now_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or_default()
+}
 
 pub fn page_size(limit: u32) -> Result<u32> {
     match limit {

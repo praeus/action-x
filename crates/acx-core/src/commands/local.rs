@@ -8,13 +8,14 @@ use serde::de::DeserializeOwned;
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
 
-use super::prompts::{self, Question};
+use super::prompts::{self, Asked, Question};
+use super::reply::Earlier;
 use super::words::meaningful;
-use super::{ground, CommandManager, Proposal};
+use super::{ground, Answer, CommandManager, Proposal};
 use crate::schema::{compile, validate_with};
 use crate::{
-    Action, ActionManager, ActionQuery, AllowedActions, Error, LLMManager, MatchWords,
-    PluginManager, Result,
+    Action, ActionManager, ActionQuery, AllowedActions, Error, HistoryManager, HistoryUpdate,
+    LLMManager, MatchWords, PluginManager, Result,
 };
 
 /// How many of the actions found the model picks from.
@@ -32,6 +33,7 @@ pub struct LocalCommandManager {
     actions: Arc<dyn ActionManager>,
     plugins: Arc<dyn PluginManager>,
     llm: Arc<dyn LLMManager>,
+    history: Arc<dyn HistoryManager>,
     /// `None` for the real one.
     today: Option<NaiveDate>,
 }
@@ -50,11 +52,13 @@ impl LocalCommandManager {
         actions: Arc<dyn ActionManager>,
         plugins: Arc<dyn PluginManager>,
         llm: Arc<dyn LLMManager>,
+        history: Arc<dyn HistoryManager>,
     ) -> Self {
         Self {
             actions,
             plugins,
             llm,
+            history,
             today: None,
         }
     }
@@ -100,11 +104,11 @@ impl LocalCommandManager {
         Ok(found.into_iter().map(|(_, action)| action).collect())
     }
 
-    async fn choose(&self, request: &str, mut from: Vec<Action>) -> Result<Option<Action>> {
+    async fn choose(&self, asked: Asked<'_>, mut from: Vec<Action>) -> Result<Option<Action>> {
         if from.is_empty() {
             return Ok(None);
         }
-        let (prompt, options) = prompts::choice(request, &from);
+        let (prompt, options) = prompts::choice(asked, &from);
         let answer = self.llm.prompt(&prompt, options).await?;
         let number: Option<usize> = answer.trim().parse().ok();
         Ok(number
@@ -113,28 +117,37 @@ impl LocalCommandManager {
     }
 
     /// Fill in the parameters of an action.
-    async fn fill(&self, request: &str, action: Action, today: NaiveDate) -> Result<Proposal> {
+    async fn fill(&self, asked: Asked<'_>, action: Action, today: NaiveDate) -> Result<Proposal> {
         let schema = &action.spec.input_schema;
-        let mut input = match self.input(request, &action, schema, today).await? {
+        let mut input = match self.input(asked, &action, schema, today).await? {
             Filled::Input(input) => input,
             // Models also say this when only some are missing, or none. So have it fill in
             // what it can: what it makes up is found below.
             Filled::Missing(_) => {
                 let optional = prompts::all_optional(schema);
-                match self.input(request, &action, &optional, today).await? {
+                match self.input(asked, &action, &optional, today).await? {
                     Filled::Input(input) => input,
                     Filled::Missing(_) => Map::new(),
                 }
             }
         };
-        ground::remove_made_up(request, &action, &mut input);
+        let (given, from_result) = match asked.earlier {
+            None => (asked.request.to_owned(), Vec::new()),
+            Some(earlier) => (
+                format!("{} {}", asked.request, earlier.text),
+                earlier.from_result(asked.request, &input),
+            ),
+        };
+        ground::remove_made_up(&given, &action, &mut input);
         let required = schema["required"].as_array().into_iter().flatten();
         let missing = required
             .filter_map(Value::as_str)
             .filter(|name| !input.contains_key(*name))
             .map(str::to_owned)
             .collect();
+        let from_result = from_result.into_iter();
         Ok(Proposal {
+            from_result: from_result.filter(|name| input.contains_key(name)).collect(),
             action,
             input,
             missing,
@@ -145,7 +158,7 @@ impl LocalCommandManager {
     /// grammar does not enforce all of it.
     async fn input(
         &self,
-        request: &str,
+        asked: Asked<'_>,
         action: &Action,
         schema: &Value,
         today: NaiveDate,
@@ -154,7 +167,7 @@ impl LocalCommandManager {
         let mut problem: Option<Error> = None;
         for _ in 0..2 {
             let before = problem.as_ref().map(Error::to_string);
-            let question = prompts::input(request, action, schema, today, before.as_deref());
+            let question = prompts::input(asked, action, schema, today, before.as_deref());
             let answer = match self.ask(question.clone()).await {
                 // llama.cpp cannot make a grammar of every schema. What it answers is
                 // checked below in any case.
@@ -178,29 +191,106 @@ impl LocalCommandManager {
         }
         Err(problem.expect("the last answer was wrong"))
     }
-}
 
-#[async_trait]
-impl CommandManager for LocalCommandManager {
-    async fn propose(&self, request: &str) -> Result<Option<Proposal>> {
-        let request = request.trim();
-        if request.is_empty() {
-            return Err(Error::InvalidArgument("the request is empty".into()));
-        }
+    async fn find(&self, asked: Asked<'_>) -> Result<Option<Proposal>> {
         let allowed = self.plugins.assistant().await?.allowed_actions;
-        let mut texts: Vec<String> = self.ask(prompts::queries(request)).await?;
-        texts.insert(0, request.to_owned());
-        let candidates = self.search(allowed, &texts).await?;
+        let mut texts: Vec<String> = self.ask(prompts::queries(asked)).await?;
+        texts.insert(0, asked.request.to_owned());
+        let mut candidates = self.search(allowed.clone(), &texts).await?;
+        // "The same for Bob" does not say what to search for.
+        if let Some((plugin, name)) = asked.earlier.and_then(|e| e.action.as_ref()) {
+            let again = self.actions.get(plugin, name).await?;
+            let again = again.filter(|_| allowed.allows(plugin, name));
+            if let Some(again) = again.filter(|a| candidates.iter().all(|c| id(c) != id(a))) {
+                candidates.truncate(CANDIDATES - 1);
+                candidates.push(again);
+            }
+        }
         tracing::debug!(
             "searched for {texts:?}, found {:?}",
             candidates.iter().map(id).collect::<Vec<_>>()
         );
-        match self.choose(request, candidates).await? {
+        match self.choose(asked, candidates).await? {
             Some(action) => {
                 let today = self.today.unwrap_or_else(|| Local::now().date_naive());
-                self.fill(request, action, today).await.map(Some)
+                self.fill(asked, action, today).await.map(Some)
             }
             None => Ok(None),
         }
+    }
+
+    /// Update an entry. What came of its request matters more than the history, which the
+    /// user may have cleared by now, so a failure is only logged.
+    async fn record(&self, entry: i64, update: HistoryUpdate) {
+        if let Err(e) = self.history.update(entry, update).await {
+            tracing::warn!("the history is not up to date: {e}");
+        }
+    }
+}
+
+#[async_trait]
+impl CommandManager for LocalCommandManager {
+    async fn propose(&self, request: &str, reply_to: Option<i64>) -> Result<Answer> {
+        let request = request.trim();
+        if request.is_empty() {
+            return Err(Error::InvalidArgument("the request is empty".into()));
+        }
+        let earlier = match reply_to {
+            Some(id) => {
+                let entry = self.history.get(id).await?;
+                let missing = || Error::NotFound(format!("history entry {id}"));
+                Some(Earlier::new(entry.ok_or_else(missing)?))
+            }
+            None => None,
+        };
+        let entry = self.history.create(request, reply_to).await?.id;
+        let asked = Asked {
+            request,
+            earlier: earlier.as_ref(),
+        };
+        let found = self.find(asked).await;
+        let update = match &found {
+            Ok(Some(proposal)) => HistoryUpdate::Proposed {
+                plugin: proposal.action.namespace.clone(),
+                action: proposal.action.name.clone(),
+                input: proposal.input.clone(),
+            },
+            Ok(None) => HistoryUpdate::NoAction,
+            Err(e) => HistoryUpdate::Failed {
+                error: e.to_string(),
+            },
+        };
+        self.record(entry, update).await;
+        found.map(|proposal| Answer { entry, proposal })
+    }
+
+    async fn run(&self, entry: i64, input: Map<String, Value>, confirmed: bool) -> Result<Value> {
+        let update = HistoryUpdate::Running {
+            input: input.clone(),
+        };
+        let started = self.history.update(entry, update).await?;
+        let (Some(plugin), Some(action)) = (started.plugin, started.action) else {
+            return Err(Error::InvalidArgument(format!("history entry {entry} has no action")));
+        };
+        let run = self
+            .plugins
+            .exec_as_assistant(&plugin, &action, input.clone().into(), confirmed);
+        let result = run.await;
+        let update = match &result {
+            Ok(result) => HistoryUpdate::Done {
+                result: result.clone(),
+            },
+            // It has not been run.
+            Err(Error::NotConfirmed(_)) => HistoryUpdate::Proposed {
+                plugin,
+                action,
+                input,
+            },
+            Err(e) => HistoryUpdate::Failed {
+                error: e.to_string(),
+            },
+        };
+        self.record(entry, update).await;
+        result
     }
 }

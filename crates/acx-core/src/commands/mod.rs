@@ -4,6 +4,7 @@
 mod ground;
 mod local;
 mod prompts;
+mod reply;
 mod words;
 
 pub use acx_surface::commands::*;

@@ -8,8 +8,8 @@ import { useModels } from "./useModels";
 
 /** A proposal and what its form holds. */
 interface Open {
-  /** The request it answers, as counted by `turn`. */
-  turn: number;
+  /** The id of the request in the history. */
+  entry: number;
   proposal: Proposal;
   fields: Field[];
   texts: Texts;
@@ -42,13 +42,13 @@ export function App() {
     setMessage(NOTHING);
   }
 
-  async function run({ proposal, fields, texts }: Open, confirmed: boolean) {
+  async function run({ entry, fields, texts }: Open, confirmed: boolean) {
     const mine = turn.current;
     setRunning(true);
     try {
       const input = inputOf(fields, texts);
       setMessage({ text: "Running…" });
-      const result = await commandRun(proposal.action, input, confirmed);
+      const result = await commandRun(entry, input, confirmed);
       if (mine !== turn.current) return;
       clear();
       setMessage({ text: "Done." });
@@ -67,7 +67,7 @@ export function App() {
     setFinding(true);
     setMessage("thinking");
     try {
-      const proposal = await commandPropose(request);
+      const { entry, proposal } = await commandPropose(request);
       if (mine !== turn.current) return;
       if (!proposal) {
         setMessage({ text: "I found no action for that." });
@@ -75,10 +75,11 @@ export function App() {
       }
       setMessage(NOTHING);
       const fields = fieldsOf(proposal);
-      const found = { turn: mine, proposal, fields, texts: textsOf(fields, proposal.input) };
+      const found = { entry, proposal, fields, texts: textsOf(fields, proposal.input) };
       setOpen(found);
-      // Only looks something up, and nothing is left to fill in.
-      if (proposal.action.read_only && proposal.missing.length === 0) await run(found, false);
+      // Only looks something up, and the user has nothing to fill in or to check.
+      const { action, missing, from_result } = proposal;
+      if (action.read_only && missing.length + from_result.length === 0) await run(found, false);
     } catch (error) {
       if (mine === turn.current) fail(error);
     } finally {
@@ -119,7 +120,7 @@ export function App() {
       </p>
       {open && (
         <ProposalForm
-          key={open.turn}
+          key={open.entry}
           action={open.proposal.action}
           fields={open.fields}
           texts={open.texts}

@@ -2,12 +2,13 @@
 //! fill) and reports how often a model gets each step right, and how long it takes.
 //! No action is run.
 //!
-//! `cargo run --release -- <model.gguf>... [--new | --check] [--old] [--old-search] [--app] [--gpu-layers N] [--threads N] [--limit N]`
+//! `cargo run --release -- <model.gguf>... [--new | --check | --reply] [--old] [--old-search] [--app] [--gpu-layers N] [--threads N] [--limit N]`
 //!
 //! `--new` uses the requests that the program was not tuned to. `--check` uses those that
 //! try the check of values against the request, `ground.rs`: half leave out something
 //! required, and in the others a good value may use other words than the request.
 //! With `--app` the results also say what the model answered before that check.
+//! `--reply` uses replies to an earlier request, and needs `--app`.
 //! `--old` leaves out what
 //! the first round did not have: the other search, the check of values against the
 //! request, and the dates of the coming days. `--old-search` leaves out only the search.
@@ -30,8 +31,8 @@ use acx_core::llm::TokenStream;
 use acx_core::plugins::builtin;
 use acx_core::{
     Action, ActionDef, ActionManager, ActionQuery, AllowedActions, AssistantSettings, CommandManager,
-    DocManager, GenerateOptions, LLMManager, LocalCommandManager, LocalActionManager,
-    LocalDocManager, LocalPluginManager, MatchWords, ModelStatus, Plugin, PluginManager, PluginSettings,
+    DocManager, GenerateOptions, HistoryManager, HistoryUpdate, LLMManager, LocalCommandManager, LocalActionManager,
+    LocalDocManager, LocalHistoryManager, LocalPluginManager, MatchWords, ModelStatus, Plugin, PluginManager, PluginSettings,
 };
 use acx_core::llm::{LlmConfig, LocalLLMManager};
 use acx_core::ModelFile;
@@ -43,8 +44,8 @@ use index::Index;
 use llm::{Llm, Reply};
 
 /// What the plan proposes to let the LLM use, and the made-up plugins of actions.json.
-const ALLOWED: [&str; 13] = [
-    "docs/*", "http/*", "browser/*", "forms/*", "env/get", "env/list", "gmail/*", "calendar/*",
+const ALLOWED: [&str; 14] = [
+    "docs/*", "http/*", "browser/*", "forms/*", "env/get", "env/list", "history/*", "gmail/*", "calendar/*",
     "timer/*", "reddit/*", "facebook/*", "livejournal/*", "hello/*",
 ];
 const CANDIDATES: usize = 5;
@@ -64,6 +65,38 @@ struct Case {
     /// Required parameters that the request does not give.
     #[serde(default)]
     missing: Vec<String>,
+    /// The history entry that the request is a reply to.
+    #[serde(default)]
+    earlier: Option<Earlier>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Earlier {
+    request: String,
+    /// `plugin/action`, or null if none was found.
+    action: Option<String>,
+    #[serde(default)]
+    input: serde_json::Map<String, Value>,
+    /// Null if it was not run.
+    #[serde(default)]
+    result: Value,
+}
+
+/// Put the entry that a case replies to into the history.
+async fn add_earlier(history: &dyn HistoryManager, earlier: &Earlier) -> i64 {
+    let id = history.create(&earlier.request, None).await.unwrap().id;
+    let Some((plugin, action)) = earlier.action.as_ref().and_then(|a| a.split_once('/')) else {
+        history.update(id, HistoryUpdate::NoAction).await.unwrap();
+        return id;
+    };
+    let (plugin, action, input) = (plugin.to_owned(), action.to_owned(), earlier.input.clone());
+    history.update(id, HistoryUpdate::Proposed { plugin, action, input }).await.unwrap();
+    if !earlier.result.is_null() {
+        let result = earlier.result.clone();
+        history.update(id, HistoryUpdate::Done { result }).await.unwrap();
+    }
+    id
 }
 
 #[derive(Serialize)]
@@ -97,7 +130,8 @@ async fn registry(dir: &Path) -> (Arc<dyn ActionManager>, Arc<LocalPluginManager
     let actions: Arc<dyn ActionManager> =
         Arc::new(LocalActionManager::open(Vec::new()).await.unwrap());
     let manager = LocalPluginManager::new(actions.clone());
-    let mut plugins = builtin(docs, actions.clone());
+    let history = Arc::new(LocalHistoryManager::open(dir.join("app.db")).await.unwrap());
+    let mut plugins = builtin(docs, actions.clone(), history);
     let more: [Arc<dyn Plugin>; 4] = [
         Arc::new(acx_http::HttpPlugin::new().unwrap()),
         Arc::new(acx_env::EnvPlugin::new(Arc::new(acx_env::EnvStore::new(dir.join("env.json"))))),
@@ -302,12 +336,18 @@ async fn run_app(path: &Path, cases: &[Case], actions: Arc<dyn ActionManager>, p
     let llm = Arc::new(Recorder { llm: LocalLLMManager::start(config), answers: Mutex::default() });
     llm.wait_ready().await.expect("the model loads");
     let today = chrono::NaiveDate::from_ymd_opt(2026, 12, 28).unwrap();
-    let commands = LocalCommandManager::new(actions, plugins, llm.clone()).with_today(today);
+    let history = Arc::new(LocalHistoryManager::open_in_memory().await.unwrap());
+    let commands = LocalCommandManager::new(actions, plugins, llm.clone(), history.clone()).with_today(today);
+    let history: Arc<dyn HistoryManager> = history;
     let (mut right, mut unchecked_right, mut none, mut missing, mut errors) = ([0, 0], [0, 0], [0, 0], [0, 0], 0);
     let (mut times, mut outcomes) = (Vec::new(), Vec::new());
     for (n, case) in cases.iter().enumerate() {
+        let reply_to = match &case.earlier {
+            Some(earlier) => Some(add_earlier(&*history, earlier).await),
+            None => None,
+        };
         let started = std::time::Instant::now();
-        let result = commands.propose(&case.request).await;
+        let result = commands.propose(&case.request, reply_to).await.map(|answer| answer.proposal);
         times.push(started.elapsed().as_secs_f64());
         // After the search queries and the choice: the parameters, once or more.
         let answers = std::mem::take(&mut *llm.answers.lock().unwrap());
@@ -330,7 +370,7 @@ async fn run_app(path: &Path, cases: &[Case], actions: Arc<dyn ActionManager>, p
                     false => json!({ "missing": p.missing }),
                 };
                 let ok = case.action == Some(id(&p.action)) && check(case, &p.action, &answer.to_string()).1;
-                (ok, json!({ "action": id(&p.action), "input": p.input, "missing": p.missing }))
+                (ok, json!({ "action": id(&p.action), "input": p.input, "missing": p.missing, "from result": p.from_result }))
             }
             Err(e) => {
                 errors += 1;
@@ -420,6 +460,7 @@ async fn main() {
             "--threads" => threads = number() as i32,
             "--new" => set = "new",
             "--check" => set = "check",
+            "--reply" => set = "reply",
             "--old" => old = true,
             "--app" => app = true,
             "--old-search" => old_search = true,
@@ -429,10 +470,12 @@ async fn main() {
         }
     }
     assert!(!models.is_empty(), "name one or more GGUF files");
+    assert!(app || set != "reply", "--reply needs --app");
 
     let cases: Vec<Case> = serde_json::from_str(match set {
         "new" => include_str!("../requests-new.json"),
         "check" => include_str!("../requests-check.json"),
+        "reply" => include_str!("../requests-reply.json"),
         _ => include_str!("../requests.json"),
     })
     .unwrap();

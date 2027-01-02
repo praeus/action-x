@@ -5,7 +5,7 @@ use std::sync::Arc;
 use acx_core::plugins::load_builtin;
 use acx_core::{
     ActionManager, ActionSpec, AllowedActions, AssistantSettings, DocManager, Error, ExecContext, LocalActionManager,
-    LocalDocManager, LocalPluginManager, Plugin, PluginAction, PluginConfig, PluginManager,
+    LocalDocManager, LocalHistoryManager, LocalPluginManager, Plugin, PluginAction, PluginConfig, PluginManager,
     PluginSettings, Result, Scope,
 };
 use async_trait::async_trait;
@@ -80,6 +80,10 @@ impl Plugin for Sample {
     }
 }
 
+async fn history() -> Arc<LocalHistoryManager> {
+    Arc::new(LocalHistoryManager::open_in_memory().await.unwrap())
+}
+
 struct App {
     docs: Arc<dyn DocManager>,
     actions: Arc<dyn ActionManager>,
@@ -93,7 +97,7 @@ impl App {
         let actions: Arc<dyn ActionManager> =
             Arc::new(LocalActionManager::open(Vec::new()).await.unwrap());
         let plugins = LocalPluginManager::new(actions.clone());
-        load_builtin(&plugins, docs.clone(), actions.clone())
+        load_builtin(&plugins, docs.clone(), actions.clone(), history().await)
             .await
             .unwrap();
         Self {
@@ -152,7 +156,7 @@ async fn loading_registers_the_actions_under_the_plugins_name() {
     let app = App::new().await.with("gmail", &[]).await;
     assert_eq!(
         app.plugins.list().await.unwrap(),
-        ["actions", "docs", "gmail"]
+        ["actions", "docs", "gmail", "history"]
     );
     let action = app.actions.get("gmail", "double").await.unwrap().unwrap();
     assert_eq!(action.spec.description, "Double");
@@ -177,7 +181,7 @@ async fn a_name_is_taken_once_and_must_be_valid() {
     }
     assert_eq!(
         app.plugins.list().await.unwrap(),
-        ["actions", "docs", "gmail"]
+        ["actions", "docs", "gmail", "history"]
     );
 }
 
@@ -196,7 +200,7 @@ async fn a_bad_action_leaves_nothing_behind() {
         .await
         .unwrap_err();
     assert!(matches!(error, Error::InvalidSchema(_)), "{error}");
-    assert_eq!(app.plugins.list().await.unwrap(), ["actions", "docs"]);
+    assert_eq!(app.plugins.list().await.unwrap(), ["actions", "docs", "history"]);
     assert!(app
         .actions
         .get("gmail", &good[0].name)
@@ -382,7 +386,7 @@ async fn a_plugin_sees_only_what_it_is_allowed() {
 async fn the_ui_sees_every_action() {
     let app = App::new().await.with("gmail", &[]).await;
     let page = app.ui("actions/list", json!({})).await.unwrap();
-    assert_eq!(page["total"], 15 + 3 + 7);
+    assert_eq!(page["total"], 15 + 3 + 3 + 7);
     let input = json!({"namespace": "docs", "name": "delete"});
     assert_eq!(
         app.ui("actions/get", input).await.unwrap()["name"],
@@ -619,7 +623,7 @@ async fn with_assistant(allowed: &[&str]) -> (LocalPluginManager, Arc<dyn DocMan
     let actions: Arc<dyn ActionManager> =
         Arc::new(LocalActionManager::open(Vec::new()).await.unwrap());
     let plugins = LocalPluginManager::new(actions.clone());
-    load_builtin(&plugins, docs.clone(), actions).await.unwrap();
+    load_builtin(&plugins, docs.clone(), actions, history().await).await.unwrap();
     let settings = PluginSettings::new(AllowedActions::parse(["docs/*"]).unwrap());
     plugins.load(Sample::new("gmail"), settings).await.unwrap();
     let settings = AssistantSettings {

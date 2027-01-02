@@ -1,7 +1,8 @@
 use std::sync::Arc;
 
 use crate::{
-    ActionManager, CommandManager, DocManager, LLMManager, PluginManager, TranscriptionManager,
+    ActionManager, CommandManager, DocManager, HistoryManager, LLMManager, PluginManager,
+    TranscriptionManager,
 };
 
 /// Entry point to every service.
@@ -15,4 +16,5 @@ pub trait Manager: Send + Sync {
     fn llm(&self) -> Arc<dyn LLMManager>;
     fn transcription(&self) -> Arc<dyn TranscriptionManager>;
     fn commands(&self) -> Arc<dyn CommandManager>;
+    fn history(&self) -> Arc<dyn HistoryManager>;
 }

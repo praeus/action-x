@@ -32,6 +32,15 @@ export interface Proposal {
   input: Input;
   /** The required parameters that the request does not give. */
   missing: string[];
+  /** The parameters that may come from the result of the entry replied to. */
+  from_result: string[];
+}
+
+export interface Answer {
+  /** The id of the request in the history. */
+  entry: number;
+  /** Null if no action fits. */
+  proposal: Proposal | null;
 }
 
 export type ModelStatus =
@@ -54,15 +63,10 @@ export function errorMessage(error: unknown): string {
 }
 
 export const commandPropose = (request: string) =>
-  invoke<Proposal | null>("command_propose", { request });
+  invoke<Answer>("command_propose", { request });
 
-export const commandRun = (action: Action, input: Input, confirmed: boolean) =>
-  invoke<unknown>("command_run", {
-    plugin: action.namespace,
-    action: action.name,
-    input,
-    confirmed,
-  });
+export const commandRun = (entry: number, input: Input, confirmed: boolean) =>
+  invoke<unknown>("command_run", { entry, input, confirmed });
 
 export const llmStatus = () => invoke<ModelStatus>("llm_status");
 

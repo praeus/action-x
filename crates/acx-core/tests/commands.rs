@@ -8,7 +8,7 @@ use acx_core::plugins::load_builtin;
 use acx_core::{
     ActionManager, ActionSpec, AllowedActions, AssistantSettings, CommandManager, DocManager,
     Error, ExecContext, GenerateOptions, LLMManager, LocalActionManager, LocalCommandManager,
-    LocalDocManager, LocalPluginManager, ModelStatus, Plugin, PluginAction, PluginConfig,
+    LocalDocManager, LocalHistoryManager, HistoryManager, HistoryState, LocalPluginManager, ModelStatus, Plugin, PluginAction, PluginConfig,
     PluginManager, PluginSettings, Proposal, Result,
 };
 use async_trait::async_trait;
@@ -66,16 +66,25 @@ impl Plugin for Gmail {
     }
 
     async fn exec(&self, _: &ExecContext, _: &str, _: Value) -> Result<Value> {
-        unreachable!("proposing runs nothing")
+        unreachable!("only documents and the history are used")
     }
 }
 
 async fn commands(allowed: &[&str], answers: &[Value]) -> (LocalCommandManager, Arc<Script>) {
+    let (commands, llm, _) = with_history(allowed, answers).await;
+    (commands, llm)
+}
+
+async fn with_history(
+    allowed: &[&str],
+    answers: &[Value],
+) -> (LocalCommandManager, Arc<Script>, Arc<LocalHistoryManager>) {
+    let history = Arc::new(LocalHistoryManager::open_in_memory().await.unwrap());
     let docs: Arc<dyn DocManager> = Arc::new(LocalDocManager::open_in_memory().await.unwrap());
     let actions: Arc<dyn ActionManager> =
         Arc::new(LocalActionManager::open(Vec::new()).await.unwrap());
     let plugins = Arc::new(LocalPluginManager::new(actions.clone()));
-    load_builtin(&*plugins, docs, actions.clone()).await.unwrap();
+    load_builtin(&*plugins, docs, actions.clone(), history.clone()).await.unwrap();
     plugins.load(Arc::new(Gmail), PluginSettings::default()).await.unwrap();
     let settings = AssistantSettings {
         allowed_actions: AllowedActions::parse(allowed).unwrap(),
@@ -88,7 +97,8 @@ async fn commands(allowed: &[&str], answers: &[Value]) -> (LocalCommandManager, 
         Ok(answer.as_str().map_or_else(|| answer.to_string(), str::to_owned))
     });
     llm.answers.lock().unwrap().extend(answers);
-    (LocalCommandManager::new(actions, plugins, llm.clone()), llm)
+    let commands = LocalCommandManager::new(actions, plugins, llm.clone(), history.clone());
+    (commands, llm, history)
 }
 
 fn name(proposal: &Proposal) -> String {
@@ -105,7 +115,7 @@ async fn a_request_becomes_an_action_with_its_input() {
     let answers = [queries(), json!(1), json!({"input": input})];
     let (commands, llm) = commands(&["docs/*", "gmail/*"], &answers).await;
     let request = "Email Karen that the package arrived";
-    let proposal = commands.propose(request).await.unwrap().unwrap();
+    let proposal = commands.propose(request, None).await.unwrap().proposal.unwrap();
     assert_eq!(name(&proposal), "gmail/send_mail");
     assert!(!proposal.action.spec.read_only);
     assert_eq!(json!(proposal.input), input);
@@ -124,7 +134,7 @@ async fn a_request_becomes_an_action_with_its_input() {
 #[tokio::test]
 async fn only_actions_that_the_assistant_may_run_are_offered() {
     let (commands, llm) = commands(&["docs/*"], &[queries(), json!("none")]).await;
-    let proposal = commands.propose("Email Karen that I'm late").await.unwrap();
+    let proposal = commands.propose("Email Karen that I'm late", None).await.unwrap().proposal;
     assert_eq!(proposal, None);
     for (prompt, _) in &*llm.asked.lock().unwrap() {
         assert!(!prompt.contains("gmail"), "{prompt}");
@@ -134,7 +144,7 @@ async fn only_actions_that_the_assistant_may_run_are_offered() {
 #[tokio::test]
 async fn nothing_is_chosen_when_nothing_is_found() {
     let (commands, llm) = commands(&[], &[queries()]).await;
-    assert_eq!(commands.propose("Email Karen").await.unwrap(), None);
+    assert_eq!(commands.propose("Email Karen", None).await.unwrap().proposal, None);
     assert_eq!(llm.asked.lock().unwrap().len(), 1);
 }
 
@@ -143,7 +153,7 @@ async fn common_words_find_nothing() {
     let answers = [json!(["to them", "the"])];
     let (commands, llm) = commands(&["docs/*", "gmail/*"], &answers).await;
     // "to" is in a phrase of `gmail/send_mail`, "a" in many descriptions.
-    assert_eq!(commands.propose("give it to a zebra").await.unwrap(), None);
+    assert_eq!(commands.propose("give it to a zebra", None).await.unwrap().proposal, None);
     assert_eq!(llm.asked.lock().unwrap().len(), 1);
 }
 
@@ -158,7 +168,7 @@ async fn missing_parameters_are_named_and_the_others_kept() {
         json!({"input": {"to": "Karen"}}),
     ];
     let (with_missing, llm) = commands(&["gmail/*"], &answers).await;
-    let proposal = with_missing.propose(request).await.unwrap().unwrap();
+    let proposal = with_missing.propose(request, None).await.unwrap().proposal.unwrap();
     assert_eq!(json!(proposal.input), json!({"to": "Karen"}));
     assert_eq!(proposal.missing, ["body"]);
     let schema = llm.asked.lock().unwrap()[3].1.json_schema.clone().unwrap();
@@ -167,7 +177,7 @@ async fn missing_parameters_are_named_and_the_others_kept() {
     // The model makes something up.
     let made_up = json!({"input": {"to": "Karen", "body": "Hope you are well!"}});
     let (made_up, _) = commands(&["gmail/*"], &[queries(), json!(1), made_up]).await;
-    let proposal = made_up.propose(request).await.unwrap().unwrap();
+    let proposal = made_up.propose(request, None).await.unwrap().proposal.unwrap();
     assert_eq!(json!(proposal.input), json!({"to": "Karen"}));
     assert_eq!(proposal.missing, ["body"]);
 }
@@ -179,13 +189,13 @@ async fn input_that_breaks_the_schema_is_asked_for_once_more() {
     let request = "Email Karen 9 copies";
     let answers = [queries(), json!(1), wrong.clone(), right.clone()];
     let (retried, llm) = commands(&["gmail/*"], &answers).await;
-    let proposal = retried.propose(request).await.unwrap().unwrap();
+    let proposal = retried.propose(request, None).await.unwrap().proposal.unwrap();
     assert_eq!(json!(proposal.input), right["input"]);
     let again = &llm.asked.lock().unwrap()[3].0;
     assert!(again.contains("wrong") && again.contains("copies"), "{again}");
 
     let (failed, _) = commands(&["gmail/*"], &[queries(), json!(1), wrong.clone(), wrong]).await;
-    let error = failed.propose(request).await.unwrap_err();
+    let error = failed.propose(request, None).await.unwrap_err();
     assert!(matches!(error, Error::Validation(_)), "{error}");
 }
 
@@ -198,14 +208,118 @@ async fn an_action_whose_schema_has_no_grammar_is_still_filled_in() {
         Ok(json!({"input": input}).to_string()),
     ]);
     let request = "Email Karen that the package arrived";
-    let proposal = commands.propose(request).await.unwrap().unwrap();
+    let proposal = commands.propose(request, None).await.unwrap().proposal.unwrap();
     assert_eq!(json!(proposal.input), input);
 }
 
 #[tokio::test]
 async fn an_empty_request_or_an_odd_one_is_no_panic() {
     let (blank, _) = commands(&["gmail/*"], &[]).await;
-    assert!(matches!(blank.propose("  ").await, Err(Error::InvalidArgument(_))));
+    assert!(matches!(blank.propose("  ", None).await, Err(Error::InvalidArgument(_))));
     let (odd, _) = commands(&["gmail/*"], &[json!(["???", "email"]), json!("none")]).await;
-    assert_eq!(odd.propose("?!").await.unwrap(), None);
+    assert_eq!(odd.propose("?!", None).await.unwrap().proposal, None);
+}
+
+fn object(value: Value) -> serde_json::Map<String, Value> {
+    value.as_object().unwrap().clone()
+}
+
+/// Answers that propose `docs/create` or `docs/list`, whichever number that has.
+fn answers_for(input: Value) -> [Value; 3] {
+    [json!(["documents", "create a document"]), json!(1), json!({"input": input})]
+}
+
+#[tokio::test]
+async fn requests_and_what_came_of_them_go_into_the_history() {
+    let input = json!({"name": "trip", "contents": {"text": "pack"}});
+    let (commands, llm, history) = with_history(&["docs/create"], &answers_for(input)).await;
+    let answer = commands.propose(" Create trip: pack ", None).await.unwrap();
+    let entry = history.get(answer.entry).await.unwrap().unwrap();
+    assert_eq!((entry.request.as_str(), entry.state), ("Create trip: pack", HistoryState::Proposed));
+    assert_eq!(entry.action.as_deref(), Some("create"));
+    assert_eq!(entry.input, Some(answer.proposal.unwrap().input));
+
+    // It needs to be confirmed, and can then be run with other input, once.
+    let input = object(json!({"name": "trip-2", "contents": {"text": "pack"}}));
+    let error = commands.run(answer.entry, input.clone(), false).await.unwrap_err();
+    assert!(matches!(error, Error::NotConfirmed(_)), "{error}");
+    let state = history.get(answer.entry).await.unwrap().unwrap().state;
+    assert_eq!(state, HistoryState::Proposed);
+    let result = commands.run(answer.entry, input.clone(), true).await.unwrap();
+    assert_eq!(result["name"], "trip-2");
+    let entry = history.get(answer.entry).await.unwrap().unwrap();
+    assert_eq!(entry.state, HistoryState::Done);
+    assert_eq!((entry.input, entry.result), (Some(input.clone()), Some(result)));
+    let again = commands.run(answer.entry, input.clone(), true).await;
+    assert!(matches!(again, Err(Error::InvalidArgument(_))));
+
+    // The name is taken. Another one can be tried.
+    llm.answers.lock().unwrap().extend(
+        answers_for(json!({"name": "trip-2", "contents": {}})).map(|a| Ok(a.to_string())),
+    );
+    let answer = commands.propose("Create trip-2 again", None).await.unwrap();
+    commands.run(answer.entry, input.clone(), true).await.unwrap_err();
+    let entry = history.get(answer.entry).await.unwrap().unwrap();
+    assert_eq!(entry.state, HistoryState::Failed);
+    assert!(entry.error.unwrap().contains("trip-2"));
+    let input = object(json!({"name": "trip-3", "contents": {}}));
+    commands.run(answer.entry, input, true).await.unwrap();
+
+    // No action, and no model.
+    llm.answers.lock().unwrap().extend([Ok("[\"zebra\"]".into()), Err(Error::Llm("broken".into()))]);
+    let answer = commands.propose("zebra", None).await.unwrap();
+    let state = history.get(answer.entry).await.unwrap().unwrap().state;
+    assert_eq!(state, HistoryState::NoAction);
+    commands.propose("giraffe", None).await.unwrap_err();
+    let latest = history.list(&Default::default()).await.unwrap().items.remove(0);
+    assert_eq!((latest.request.as_str(), latest.state), ("giraffe", HistoryState::Failed));
+}
+
+#[tokio::test]
+async fn a_reply_brings_only_the_entry_it_is_to() {
+    let (commands, llm, history) = with_history(&["docs/*"], &[]).await;
+    let first = history.create("the very first request", None).await.unwrap().id;
+    let second = history.create("show my documents", Some(first)).await.unwrap().id;
+    let proposed = acx_core::HistoryUpdate::Proposed {
+        plugin: "docs".into(),
+        action: "list".into(),
+        input: object(json!({})),
+    };
+    history.update(second, proposed).await.unwrap();
+    let result = json!({"items": [{"name": "ideas"}, {"name": "trip-plan"}]});
+    history.update(second, acx_core::HistoryUpdate::Done { result }).await.unwrap();
+
+    // Nothing in the request or the queries finds an action, but the earlier one is offered.
+    llm.answers.lock().unwrap().extend([
+        Ok(json!(["zebra", "giraffe"]).to_string()),
+        Ok("1".into()),
+        Ok(json!({"input": {}}).to_string()),
+    ]);
+    let answer = commands.propose("again please", Some(second)).await.unwrap();
+    assert_eq!(name(answer.proposal.as_ref().unwrap()), "docs/list");
+    assert!(answer.proposal.unwrap().from_result.is_empty());
+    let entry = history.get(answer.entry).await.unwrap().unwrap();
+    assert_eq!(entry.reply_to, Some(second));
+    for (prompt, _) in llm.asked.lock().unwrap().drain(..) {
+        assert!(prompt.contains("again please"), "{prompt}");
+        assert!(prompt.contains("show my documents") && prompt.contains("trip-plan"), "{prompt}");
+        assert!(!prompt.contains("the very first request"), "{prompt}");
+    }
+
+    // A name that only the result has is kept, and pointed out.
+    let (commands, _, history2) = with_history(
+        &["docs/get"],
+        &[json!(["get a document"]), json!(1), json!({"input": {"name": "trip-plan"}})],
+    )
+    .await;
+    let earlier = history2.create("show my documents", None).await.unwrap().id;
+    let result = json!([{"name": "trip-plan"}]);
+    history2.update(earlier, acx_core::HistoryUpdate::Done { result }).await.unwrap();
+    let proposal = commands.propose("get the last one", Some(earlier)).await.unwrap().proposal.unwrap();
+    assert_eq!(json!(proposal.input), json!({"name": "trip-plan"}));
+    assert_eq!(proposal.from_result, ["name"]);
+
+    let error = commands.propose("and this?", Some(99)).await.unwrap_err();
+    assert!(matches!(error, Error::NotFound(_)), "{error}");
+    assert_eq!(history2.list(&Default::default()).await.unwrap().total, 2);
 }

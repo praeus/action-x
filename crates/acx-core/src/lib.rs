@@ -1,13 +1,14 @@
 //! Local implementations of the services defined in `acx-surface`.
 //!
 //! * [`LocalDocManager`]: libSQL/SQLite with FTS5 search.
+//! * [`LocalHistoryManager`]: libSQL/SQLite with FTS5 search.
 //! * [`LocalActionManager`]: in-memory libSQL with FTS5 search.
-//! * [`LocalPluginManager`]: plugins in this process, with [`DocPlugin`] and
-//!   [`ActionPlugin`] built in.
+//! * [`LocalPluginManager`]: plugins in this process, with [`DocPlugin`],
+//!   [`ActionPlugin`] and [`HistoryPlugin`] built in.
 //! * `LocalLLMManager` (feature `llm`): llama.cpp.
 //! * `LocalTranscriptionManager` (feature `transcription`): sherpa-onnx +
 //!   SenseVoice.
-//! * [`LocalCommandManager`]: finds actions for requests, with the LLM.
+//! * [`LocalCommandManager`]: finds actions for requests, with the LLM, and runs them.
 //! * [`LocalManager`] wires them together behind the [`Manager`] trait.
 //!
 //! The surface (traits, types, [`Error`]) is re-exported here, so users of
@@ -19,6 +20,7 @@ pub mod commands;
 pub mod config;
 mod db;
 pub mod docs;
+pub mod history;
 pub mod llm;
 pub mod manager;
 pub mod models;
@@ -32,6 +34,7 @@ pub use actions::LocalActionManager;
 pub use commands::LocalCommandManager;
 pub use config::Folders;
 pub use docs::LocalDocManager;
+pub use history::LocalHistoryManager;
 pub use manager::{LocalManager, ManagerConfig};
 pub use models::ModelFile;
-pub use plugins::{ActionPlugin, DocPlugin, LocalPluginManager};
+pub use plugins::{ActionPlugin, DocPlugin, HistoryPlugin, LocalPluginManager};

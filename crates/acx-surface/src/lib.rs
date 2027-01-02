@@ -1,6 +1,6 @@
 //! The service surface of action-x.
 //!
-//! Everything is reached through the [`Manager`] trait, which hands out six
+//! Everything is reached through the [`Manager`] trait, which hands out seven
 //! sub-managers:
 //!
 //! * [`DocManager`]: JSON documents, segmented by namespace and validated against
@@ -10,7 +10,8 @@
 //! * [`PluginManager`]: loads the plugins that implement actions, and runs them.
 //! * [`LLMManager`]: prompt a language model, whole or streamed.
 //! * [`TranscriptionManager`]: speech to text.
-//! * [`CommandManager`]: finds the action for a request in natural language.
+//! * [`CommandManager`]: finds the action for a request in natural language, and runs it.
+//! * [`HistoryManager`]: the requests so far, and what came of them.
 //!
 //! This crate holds only the traits and the types they use, and has no
 //! native dependencies. Implementations live elsewhere: `acx-core` provides
@@ -21,6 +22,7 @@ pub mod actions;
 pub mod commands;
 pub mod docs;
 pub mod error;
+pub mod history;
 pub mod llm;
 pub mod manager;
 pub mod name;
@@ -32,12 +34,13 @@ pub use actions::{
     Action, ActionDef, ActionHit, ActionManager, ActionQuery, ActionSort, ActionSortKey,
     ActionSpec, MatchWords,
 };
-pub use commands::{CommandManager, Proposal};
+pub use commands::{Answer, CommandManager, Proposal};
 pub use docs::{
     DocManager, Document, FieldFilter, FilterOp, ListQuery, ListScope, Page, Scope,
     SearchHit, Sort, SortDirection, SortKey,
 };
 pub use error::{Error, Result};
+pub use history::{HistoryEntry, HistoryManager, HistoryQuery, HistoryState, HistoryUpdate};
 pub use llm::{GenerateOptions, LLMManager, TokenStream, UnavailableLLM};
 pub use manager::Manager;
 pub use name::GLOBAL_NAMESPACE;

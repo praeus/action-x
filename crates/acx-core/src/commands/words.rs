@@ -7,10 +7,17 @@ const COMMON: &str = "a about all am an and any are as at be been by can could d
     them then there these they this to up us ve want was we were what when where which who will \
     with would you your";
 
-pub fn meaningful(text: &str) -> Vec<String> {
+/// All words of a text, in lower case.
+pub fn words(text: &str) -> Vec<String> {
     text.split(|c: char| !c.is_alphanumeric())
         .filter(|word| !word.is_empty())
         .map(str::to_lowercase)
+        .collect()
+}
+
+pub fn meaningful(text: &str) -> Vec<String> {
+    words(text)
+        .into_iter()
         .filter(|word| !COMMON.split_whitespace().any(|common| common == word))
         .collect()
 }
