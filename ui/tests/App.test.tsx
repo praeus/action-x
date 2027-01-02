@@ -155,6 +155,19 @@ test("the result of a cancelled action is dropped", async () => {
   expect(screen.getByRole("status").textContent).toBe("");
 });
 
+test("it shows that the model works on a request until the answer is there", async () => {
+  let give = (_: Answer) => {};
+  commands.command_propose = () => new Promise<Answer>((resolve) => (give = resolve));
+  past = [entry(7, { state: "finding" })];
+  await ask();
+  expect(screen.getByRole("status").textContent).toBe("Processing");
+  expect(screen.getByRole("status").querySelector(".spinner")).not.toBeNull();
+  expect(screen.getByRole("article").textContent).toContain("Processing");
+  await act(async () => give({ entry: 7, proposal: null, text: null }));
+  expect(screen.getByRole("status").textContent).toBe("I found no action for that.");
+  expect(screen.getByRole("status").querySelector(".spinner")).toBeNull();
+});
+
 test("it says when nothing fits", async () => {
   commands.command_propose = () => ({ entry: 7, proposal: null, text: null });
   await ask();

@@ -18,6 +18,7 @@ import { modelError } from "./format";
 import { HistoryList } from "./HistoryList";
 import { Icon } from "./Icon";
 import { ModelButton } from "./ModelButton";
+import { Processing } from "./Processing";
 import { Prose } from "./Prose";
 import { ProposalForm } from "./ProposalForm";
 import { TranscribeButton } from "./TranscribeButton";
@@ -41,6 +42,8 @@ function opened(entry: number, proposal: Proposal): Open {
 interface Message {
   text: string;
   isError?: boolean;
+  /** The model works on the request. */
+  isProcessing?: boolean;
   /** A website that the assistant may not open, which the user can allow. */
   refused?: string;
 }
@@ -111,7 +114,7 @@ export function MainPage({ models, visible }: Props) {
     const mine = ++turn.current;
     clear();
     setFinding(true);
-    setMessage({ text: "Thinking…" });
+    setMessage({ text: "", isProcessing: true });
     try {
       const { entry, proposal, text } = await commandPropose(request, replyTo?.id);
       if (mine !== turn.current) return;
@@ -265,7 +268,7 @@ export function MainPage({ models, visible }: Props) {
       ))}
       <div ref={top}>
         <p role="status" className={message.isError ? "error" : undefined}>
-          <Prose text={message.text} />
+          {message.isProcessing ? <Processing /> : <Prose text={message.text} />}
         </p>
         {message.refused && open && (
           <div>
