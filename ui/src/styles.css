@@ -55,6 +55,10 @@ pre {
   overflow-wrap: anywhere;
 }
 
+pre.prose {
+  font-family: inherit;
+}
+
 input, select, textarea, button {
   font: inherit;
   color: inherit;

@@ -9,13 +9,14 @@ use serde::Deserialize;
 use serde_json::{json, Map, Value};
 
 use super::prompts::{self, Asked, Question};
-use super::reply::Earlier;
+use super::reply::{result_of, Earlier, BRIEF};
 use super::words::meaningful;
 use super::{ground, Answer, CommandManager, Proposal};
+use crate::llm::cut;
 use crate::schema::{compile, validate_with};
 use crate::{
     Action, ActionManager, ActionQuery, AllowedActions, Error, HistoryManager, HistoryUpdate,
-    LLMManager, MatchWords, PluginManager, Result,
+    HistoryEntry, LLMManager, MatchWords, PluginManager, Result,
 };
 
 /// How many of the actions found the model picks from.
@@ -28,7 +29,8 @@ pub(super) fn id(action: &Action) -> String {
 
 /// Asks the model for search queries, searches the actions with those and with the
 /// request itself, has the model pick one of the best, and then has it fill in the
-/// parameters.
+/// parameters. The model can also pick to answer the request itself, and is asked about that
+/// once more if it picks nothing.
 pub struct LocalCommandManager {
     actions: Arc<dyn ActionManager>,
     plugins: Arc<dyn PluginManager>,
@@ -36,6 +38,21 @@ pub struct LocalCommandManager {
     history: Arc<dyn HistoryManager>,
     /// `None` for the real one.
     today: Option<NaiveDate>,
+}
+
+/// What the model picked for a request.
+enum Choice {
+    Action(Action),
+    /// To answer it itself.
+    Answer,
+    Nothing,
+}
+
+/// What came of a request.
+enum Found {
+    Proposal(Proposal),
+    Text(String),
+    Nothing,
 }
 
 /// See [`prompts::input`].
@@ -104,16 +121,30 @@ impl LocalCommandManager {
         Ok(found.into_iter().map(|(_, action)| action).collect())
     }
 
-    async fn choose(&self, asked: Asked<'_>, mut from: Vec<Action>) -> Result<Option<Action>> {
-        if from.is_empty() {
-            return Ok(None);
+    async fn choose(
+        &self,
+        asked: Asked<'_>,
+        mut from: Vec<Action>,
+        today: NaiveDate,
+    ) -> Result<Choice> {
+        if !from.is_empty() {
+            let (prompt, options) = prompts::choice(asked, &from);
+            let answer = self.llm.prompt(&prompt, options).await?;
+            let answer = answer.trim();
+            if answer == prompts::ANSWER {
+                return Ok(Choice::Answer);
+            }
+            let number = answer.parse::<usize>().ok();
+            if let Some(n) = number.filter(|n| (1..=from.len()).contains(n)) {
+                return Ok(Choice::Action(from.swap_remove(n - 1)));
+            }
         }
-        let (prompt, options) = prompts::choice(asked, &from);
+        let (prompt, options) = prompts::can_answer(asked, today);
         let answer = self.llm.prompt(&prompt, options).await?;
-        let number: Option<usize> = answer.trim().parse().ok();
-        Ok(number
-            .filter(|n| (1..=from.len()).contains(n))
-            .map(|n| from.swap_remove(n - 1)))
+        Ok(match answer.trim() == prompts::ANSWER {
+            true => Choice::Answer,
+            false => Choice::Nothing,
+        })
     }
 
     /// Fill in the parameters of an action.
@@ -192,7 +223,35 @@ impl LocalCommandManager {
         Err(problem.expect("the last answer was wrong"))
     }
 
-    async fn find(&self, asked: Asked<'_>) -> Result<Option<Proposal>> {
+    /// What was replied to, with as much of its result as the model has room for: for an
+    /// answer in words almost all of its context, and for the parameters of an action, which
+    /// rarely need it, a quarter, as reading takes time.
+    async fn in_full(&self, request: &str, entry: &HistoryEntry, for_answer: bool) -> Result<Earlier> {
+        let Some(result) = result_of(entry) else {
+            return Ok(Earlier::new(entry, None));
+        };
+        let context = self.llm.models().await?.context_size.unwrap_or(4096);
+        let tokens = if for_answer {
+            // The rest of the prompt has some 300 tokens beside these texts, which have at
+            // most one for two bytes.
+            let others = request.len() + Earlier::new(entry, None).text.len();
+            let used = prompts::MAX_ANSWER + 400 + (others / 2) as u32;
+            context.saturating_sub(used).max(context / 8)
+        } else {
+            context / 4
+        };
+        Ok(Earlier::new(entry, Some(self.llm.start_of(&result, tokens).await?)))
+    }
+
+    async fn find(&self, request: &str, reply_to: Option<&HistoryEntry>) -> Result<Found> {
+        let brief = reply_to.map(|entry| {
+            let result = result_of(entry).map(|text| cut(&text, BRIEF));
+            Earlier::new(entry, result)
+        });
+        let asked = Asked {
+            request,
+            earlier: brief.as_ref(),
+        };
         let allowed = self.plugins.assistant().await?.allowed_actions;
         let mut texts: Vec<String> = self.ask(prompts::queries(asked)).await?;
         texts.insert(0, asked.request.to_owned());
@@ -210,12 +269,32 @@ impl LocalCommandManager {
             "searched for {texts:?}, found {:?}",
             candidates.iter().map(id).collect::<Vec<_>>()
         );
-        match self.choose(asked, candidates).await? {
-            Some(action) => {
-                let today = self.today.unwrap_or_else(|| Local::now().date_naive());
-                self.fill(asked, action, today).await.map(Some)
+        let today = self.today.unwrap_or_else(|| Local::now().date_naive());
+        let choice = self.choose(asked, candidates, today).await?;
+        let full = match (&choice, reply_to) {
+            (Choice::Nothing, _) | (_, None) => None,
+            (choice, Some(entry)) => {
+                let for_answer = matches!(choice, Choice::Answer);
+                Some(self.in_full(request, entry, for_answer).await?)
             }
-            None => Ok(None),
+        };
+        let asked = Asked {
+            request,
+            earlier: full.as_ref(),
+        };
+        match choice {
+            Choice::Action(action) => {
+                self.fill(asked, action, today).await.map(Found::Proposal)
+            }
+            Choice::Answer => {
+                let (prompt, options) = prompts::answer(asked, today);
+                let text = self.llm.prompt(&prompt, options).await?;
+                Ok(match text.trim() {
+                    "" => Found::Nothing,
+                    text => Found::Text(text.to_owned()),
+                })
+            }
+            Choice::Nothing => Ok(Found::Nothing),
         }
     }
 
@@ -239,29 +318,35 @@ impl CommandManager for LocalCommandManager {
             Some(id) => {
                 let entry = self.history.get(id).await?;
                 let missing = || Error::NotFound(format!("history entry {id}"));
-                Some(Earlier::new(entry.ok_or_else(missing)?))
+                Some(entry.ok_or_else(missing)?)
             }
             None => None,
         };
         let entry = self.history.create(request, reply_to).await?.id;
-        let asked = Asked {
-            request,
-            earlier: earlier.as_ref(),
-        };
-        let found = self.find(asked).await;
+        let found = self.find(request, earlier.as_ref()).await;
         let update = match &found {
-            Ok(Some(proposal)) => HistoryUpdate::Proposed {
+            Ok(Found::Proposal(proposal)) => HistoryUpdate::Proposed {
                 plugin: proposal.action.namespace.clone(),
                 action: proposal.action.name.clone(),
                 input: proposal.input.clone(),
             },
-            Ok(None) => HistoryUpdate::NoAction,
+            Ok(Found::Text(text)) => HistoryUpdate::Answered { text: text.clone() },
+            Ok(Found::Nothing) => HistoryUpdate::NoAction,
             Err(e) => HistoryUpdate::Failed {
                 error: e.to_string(),
             },
         };
         self.record(entry, update).await;
-        found.map(|proposal| Answer { entry, proposal })
+        let (proposal, text) = match found? {
+            Found::Proposal(proposal) => (Some(proposal), None),
+            Found::Text(text) => (None, Some(text)),
+            Found::Nothing => (None, None),
+        };
+        Ok(Answer {
+            entry,
+            proposal,
+            text,
+        })
     }
 
     async fn run(&self, entry: i64, input: Map<String, Value>, confirmed: bool) -> Result<Value> {

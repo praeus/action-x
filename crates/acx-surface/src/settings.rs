@@ -24,8 +24,9 @@ pub struct LlmSettings {
     pub model: String,
     /// Models that the user has added to the list.
     pub custom_models: Vec<CustomModel>,
-    /// Context window in tokens: prompt and answer together.
-    pub context_size: u32,
+    /// Context window in tokens: prompt and answer together. `None` for one that suits the
+    /// model and where it runs.
+    pub context_size: Option<u32>,
     /// Processor threads, or `None` for as many as suit the processor.
     pub threads: Option<u32>,
     /// Layers of the model to run on the graphics card, or `None` for all if they fit.
@@ -43,7 +44,7 @@ impl Default for LlmSettings {
         Self {
             model: Self::AUTO_MODEL.into(),
             custom_models: Vec::new(),
-            context_size: 4096,
+            context_size: None,
             threads: None,
             gpu_layers: None,
         }
@@ -100,7 +101,7 @@ impl Settings {
         let mut problems = Vec::new();
         let Self { llm, transcription } = self;
         // Finding an action needs about 2000 tokens.
-        if !(2048..=262_144).contains(&llm.context_size) {
+        if llm.context_size.is_some_and(|size| !(2048..=262_144).contains(&size)) {
             problems.push("llm.context_size: has to be from 2048 to 262144".to_owned());
         }
         if llm.threads.is_some_and(|threads| !(1..=256).contains(&threads)) {

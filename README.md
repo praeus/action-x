@@ -112,7 +112,7 @@ kept in the table `history` of the same database file as documents, not encrypte
 the user deletes them.
 
 An entry has the `request`, the entry it is a `reply_to`, a `state` (`finding`,
-`no_action`, `proposed`, `running`, `done`, `failed` or `interrupted`), the `plugin` and
+`no_action`, `answered`, `proposed`, `running`, `done`, `failed` or `interrupted`), the `plugin` and
 `action`, the `input`, and the `result` or `error`. A result over 64 KB is cut, and its
 start kept as text. Entries that were `finding` or `running` when the app closed are
 `interrupted` at the next start.
@@ -138,7 +138,7 @@ either.
 |---|---|---|
 | `llm.model` | `auto` | `qwen3.5-2b`, `qwen3.5-4b`, `qwen3.5-9b` (not on Android), or the `id` of a custom model |
 | `llm.custom_models` | none | `{id, name, source, size}`, with a `source` of `{"url": …}` or `{"file": …}` |
-| `llm.context_size` | 4096 | tokens of a prompt and its answer together |
+| `llm.context_size` | by model | tokens of a prompt and its answer together: see LLMManager |
 | `llm.threads` | half of the processor's, 8 at most | |
 | `llm.gpu_layers` | all, if they fit | only for builds with `vulkan` |
 | `transcription.language` | `auto` | `en`, `zh`, `ja`, `ko` or `yue` |
@@ -465,6 +465,12 @@ does not run on the card, the app uses the other. The first start on a card can 
 minute longer, while its driver compiles shaders. `LlmConfig` can set the model and the
 number of layers on the card instead.
 
+The context window holds a prompt and its answer, and larger models get a larger one: on
+a graphics card 4096 tokens under 2 GB, 8192 under 5 GB, and 16,384 above that, or as much of
+it as the card's free memory allows. On the processor it is 4096, as reading is slow there: a
+4B model takes over two minutes for 8192 tokens.
+`models()` says how large it is. `start_of(text, tokens)` cuts a text to so many tokens.
+
 When the settings ask for another model, the current request is finished first, and later
 ones wait for the new model. If that one cannot be downloaded or loaded, the one before is
 loaded again, and `models()` says why under `problem`. `download()` then tries once more.
@@ -490,7 +496,9 @@ answer. With `choices` it is one of the given texts. Models that can think befor
 
 `propose(request, reply_to)` finds the action for a request such as "email Bob that I'm
 late". It returns the action with its input and the names of the required parameters that
-the request does not give, or no proposal if no action fits. It runs nothing: once the user
+the request does not give, or no proposal if no action fits. For a request that takes no
+action, such as "what is the capital of France", it returns the model's own answer as
+`text`. That comes from what the model knows, so it can be wrong, and the app says so. `propose` runs nothing: once the user
 has filled in what is missing and has confirmed, `run(entry, input, confirmed)` runs the
 action, with the limits of `PluginManager::exec_as_assistant`. `entry` is the request in
 HistoryManager, which `propose` returns. Both record there what came of it.
@@ -498,15 +506,19 @@ HistoryManager, which `propose` returns. Both record there what came of it.
 1. The LLM writes two to four search queries.
 2. ActionManager searches for those and for the request itself, among the actions that
    the assistant may use. The results are merged by rank, and the best five kept.
-3. The LLM picks one of them, or none.
+3. The LLM picks one of them, or to answer the request itself, or none. After none, or if
+   nothing was found, it is asked once more whether it can answer. If it answers, it is asked
+   for that in plain text, and this is the end.
 4. The LLM fills in the parameters, following the action's input schema. If it says that
    required ones are missing, it is asked for those that it can fill in. Input that does not satisfy the schema is asked for once more.
 5. Values that share no word with the request were made up. Optional ones are dropped,
    and required ones count as missing.
 
 A request stands on its own, unless it is a reply to a history entry. Then the model also
-sees that entry: its request, action and input, and the first 1,500 characters of its
-result. It does not see what that entry was a reply to. The earlier action is always among
+sees that entry: its request, action and input, and its result. While it looks for an
+action that is the first 1,500 bytes of the result. To write an answer it is as much as the
+context window holds, some 12,000 characters of English in 4096 tokens and 60,000 in 16,384,
+and to fill in parameters a quarter of the window. It does not see what that entry was a reply to. The earlier action is always among
 those it picks from, and values may come from the earlier entry. A result can be text that
 somebody else wrote, so `from_result` names the parameters with words that are not from the
 user. Show those to the user before running even a `read_only` action.
@@ -517,7 +529,7 @@ prompts, the search or the model:
 
 ```
 cd tools/command-bench
-cargo run --release -- path/to/model.gguf --app        # and once more with --new, --check and --reply
+cargo run --release -- path/to/model.gguf --app        # and once more with --new, --check, --reply, --answer and --answer-new
 ```
 
 ### TranscriptionManager

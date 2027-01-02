@@ -98,6 +98,11 @@ async fn another_model_is_loaded_while_running() {
     let long = "x".repeat(3000);
     let options = || GenerateOptions::deterministic().choices(["yes".to_owned()]);
     assert_eq!(t.llm.prompt(&long, options()).await.unwrap(), "yes");
+    // The whole text has 3000 tokens, give or take one.
+    assert_eq!(t.llm.start_of(&long, 4000).await.unwrap(), long);
+    let start = t.llm.start_of(&long, 1000).await.unwrap();
+    assert!(start.ends_with("x …") && (900..1100).contains(&start.len()), "{}", start.len());
+    assert_eq!(t.llm.models().await.unwrap().context_size, Some(4096));
     t.update(json!({"context_size": 2048, "threads": 1})).await;
     let error = t.llm.prompt(&long, options()).await.unwrap_err();
     assert!(error.to_string().contains("2048"), "{error}");

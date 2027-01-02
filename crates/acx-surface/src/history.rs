@@ -16,6 +16,8 @@ pub enum HistoryState {
     Finding,
     /// No action fits it.
     NoAction,
+    /// It took no action, and the model answered it itself. The `result` is that text.
+    Answered,
     /// An action was found, and has not been run.
     Proposed,
     Running,
@@ -53,6 +55,7 @@ pub struct HistoryEntry {
 #[derive(Clone, Debug, PartialEq)]
 pub enum HistoryUpdate {
     NoAction,
+    Answered { text: String },
     Proposed {
         plugin: String,
         action: String,

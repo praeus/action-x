@@ -154,6 +154,13 @@ impl HistoryManager for LocalHistoryManager {
         let json = |input: &Map<String, Value>| serde_json::to_string(input).map(SqlValue::Text);
         let (set, mut params) = match &update {
             HistoryUpdate::NoAction => ("state = 'no_action'", vec![]),
+            HistoryUpdate::Answered { text } => {
+                let (text, cut) = shorten(&Value::String(text.clone()))?;
+                (
+                    "state = 'answered', result = ?, result_cut = ?",
+                    vec![text.into(), SqlValue::Integer(cut.into())],
+                )
+            }
             HistoryUpdate::Proposed {
                 plugin,
                 action,

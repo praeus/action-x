@@ -29,6 +29,10 @@ pub struct Answer {
     pub entry: i64,
     /// `None` if no action fits.
     pub proposal: Option<Proposal>,
+    /// If the request takes no action, such as a question: the model's own answer. It comes
+    /// from what the model knows, and can be wrong, so say so to the user. `None` if there
+    /// is a `proposal`, or if it takes an action that there is not.
+    pub text: Option<String>,
 }
 
 /// Finds the action for a request in natural language, with the language model as the
@@ -37,7 +41,8 @@ pub struct Answer {
 pub trait CommandManager: Send + Sync {
     /// The action that fits a request such as "email Bob that I'm late", with its
     /// parameters, or `None` if none does. Only the actions that the
-    /// [`AssistantSettings`](crate::AssistantSettings) allow are considered.
+    /// [`AssistantSettings`](crate::AssistantSettings) allow are considered. A request that
+    /// takes no action, such as "what is the capital of France", is answered by the model.
     ///
     /// A request stands on its own unless it is a reply. Then the model also sees the
     /// history entry `reply_to`, but not the ones which that one replies to.

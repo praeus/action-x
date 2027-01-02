@@ -21,7 +21,7 @@ async fn only_what_differs_from_the_defaults_is_stored_and_survives_a_restart() 
     let settings = LocalSettingsManager::open(&path).await.unwrap();
     assert_eq!(settings.get().await.unwrap(), Settings::default());
     let changes = settings.subscribe();
-    let patch = json!({"llm": {"threads": 4, "context_size": 4096}, "transcription": {"language": "en"}});
+    let patch = json!({"llm": {"threads": 4, "context_size": null}, "transcription": {"language": "en"}});
     let changed = settings.update(patch).await.unwrap();
     assert_eq!(changed.llm.threads, Some(4));
     assert_eq!(*changes.borrow(), changed);

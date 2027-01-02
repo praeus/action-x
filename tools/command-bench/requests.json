@@ -45,10 +45,10 @@
   {"request": "post something on reddit titled Hello", "action": "reddit/post", "missing": ["subreddit"]},
   {"request": "delete a document", "action": "docs/delete", "missing": ["name"]},
   {"request": "Turn off the living room lights", "action": null},
-  {"request": "What is the capital of France?", "action": null},
+  {"request": "What is the capital of France?", "action": null, "answer": true},
   {"request": "Order me a pizza", "action": null},
   {"request": "Play some jazz", "action": null},
   {"request": "Call my mother", "action": null},
-  {"request": "translate good morning into Japanese", "action": null},
-  {"request": "I'm feeling tired today", "action": null}
+  {"request": "translate good morning into Japanese", "action": null, "answer": true},
+  {"request": "I'm feeling tired today", "action": null, "answer": true}
 ]

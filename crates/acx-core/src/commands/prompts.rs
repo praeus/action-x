@@ -58,11 +58,16 @@ pub fn queries(asked: Asked) -> Question {
     question(system, user, schema, 250)
 }
 
-/// Asks for the number of one of the actions, from 1, or `none`. This is no JSON: held to
-/// `"none"` with its quotes, models that mean `none` often pick a number instead.
+/// What the model says to answer the user itself: see [`choice`].
+pub const ANSWER: &str = "answer";
+
+/// Asks for the number of one of the actions, from 1, or [`ANSWER`], or `none`. This is no
+/// JSON: held to `"none"` with its quotes, models that mean `none` often pick a number
+/// instead.
 pub fn choice(asked: Asked, actions: &[Action]) -> Question {
-    let system = "You pick the action that does what the user asks. Reply with its number only, \
-        or none if no action does it.";
+    let system = "You pick the action that does what the user asks. Reply with its number only. \
+        If no action does it, reply with answer if words are all that the user wants, and you \
+        can give them yourself, or else with none.";
     let mut user = String::from("Actions:\n");
     for (n, action) in actions.iter().enumerate() {
         let spec = &action.spec;
@@ -73,13 +78,57 @@ pub fn choice(asked: Asked, actions: &[Action]) -> Question {
         }
         user.push('\n');
     }
-    user += &format!("none. No action fits\n\n{}", asked.text());
+    user += &format!(
+        "{ANSWER}. No action is needed: a question, a text to write or small talk\n\
+        none. It needs an action or information that is not here\n\n{}",
+        asked.text()
+    );
     let numbers = (1..=actions.len()).map(|n| n.to_string());
     let options = GenerateOptions::deterministic()
         .system(system)
-        .choices(numbers.chain(["none".to_owned()]))
+        .choices(numbers.chain([ANSWER, "none"].map(str::to_owned)))
         .max_tokens(8);
     (user, options)
+}
+
+/// Asks whether the model can answer a request that no action fits: [`ANSWER`] or `none`.
+/// Models that see actions often say `none` to a question that they could answer.
+pub fn can_answer(asked: Asked, today: NaiveDate) -> Question {
+    let system = format!(
+        "You decide whether you can reply to a request in words. {}\n\
+        Reply with none if it asks for something to be done, such as buying, sending, playing, \
+        saving or changing something, if it changes or repeats an earlier request for that, or \
+        if it takes news or facts about the user that are not written here.\n\
+        Reply with answer to everything else: any other question, a text to write, or small \
+        talk. That includes what is asked about an earlier result, even if only its start is \
+        written here.",
+        days(today)
+    );
+    let options = GenerateOptions::deterministic()
+        .system(system)
+        .choices([ANSWER, "none"].map(str::to_owned))
+        .max_tokens(8);
+    (asked.text(), options)
+}
+
+/// The most tokens that an answer in words has.
+pub const MAX_ANSWER: u32 = 700;
+
+/// Asks for an answer in words, which nothing holds to a form.
+pub fn answer(asked: Asked, today: NaiveDate) -> Question {
+    let system = format!(
+        "You answer the user in plain text without Markdown, in the language of the request \
+        and in a few sentences, unless it asks for more. {}\n\
+        Use your general knowledge, and what is written here. You cannot look anything up or \
+        do anything, and nothing has been done for this request. If it asks for something to \
+        be done, say only that you found no action for it. If you do not know something, say \
+        so. \
+        Begin with the answer itself. \
+        If an earlier result ends with \"…\", you see only its start: say that too.",
+        days(today)
+    );
+    let options = GenerateOptions::deterministic().system(system).max_tokens(MAX_ANSWER);
+    (asked.text(), options)
 }
 
 /// One line of at most 200 characters. A plugin can describe its actions at length.

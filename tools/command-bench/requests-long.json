@@ -1,0 +1,6 @@
+[
+  {"earlier": {"request": "open the readme", "action": "http/get", "input": {"url": "https://example.com/readme"}, "result_file": "README.md"}, "request": "summarize that", "action": null, "answer": true},
+  {"earlier": {"request": "open the readme", "action": "http/get", "input": {"url": "https://example.com/readme"}, "result_file": "README.md"}, "request": "what is the context window of larger models?", "action": null, "answer": true},
+  {"earlier": {"request": "open the readme", "action": "http/get", "input": {"url": "https://example.com/readme"}, "result_file": "README.md"}, "request": "what does it say about namespaces?", "action": null, "answer": true},
+  {"earlier": {"request": "open the readme", "action": "http/get", "input": {"url": "https://example.com/readme"}, "result_file": "README.md"}, "request": "which languages can the transcription model understand?", "action": null, "answer": true}
+]

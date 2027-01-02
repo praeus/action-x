@@ -45,7 +45,7 @@ function answer(readOnly: boolean, input = {}, missing: string[] = []): Answer {
   };
   const action = { namespace: "docs", name: "act", description: "Act on it", input_schema };
   const proposal = { action: { ...action, read_only: readOnly }, input, missing, from_result: [] };
-  return { entry: 7, proposal };
+  return { entry: 7, proposal, text: null };
 }
 
 function entry(id: number, more: Partial<HistoryEntry> = {}): HistoryEntry {
@@ -122,7 +122,7 @@ test("a lookup that lacks something does not run by itself", async () => {
 test("a lookup with values from a website does not run by itself", async () => {
   commands.command_propose = () => {
     const { entry, proposal } = answer(true, { name: "a" });
-    return { entry, proposal: { ...proposal, from_result: ["name"] } };
+    return { entry, proposal: { ...proposal, from_result: ["name"] }, text: null };
   };
   await ask();
   await screen.findByText("Run");
@@ -156,11 +156,27 @@ test("the result of a cancelled action is dropped", async () => {
 });
 
 test("it says when nothing fits", async () => {
-  commands.command_propose = () => ({ entry: 7, proposal: null });
+  commands.command_propose = () => ({ entry: 7, proposal: null, text: null });
   await ask();
   await screen.findByText("I found no action for that.");
   // To say it in another way.
   expect((screen.getByLabelText("What to do") as HTMLInputElement).value).toBe("do it");
+});
+
+test("an answer of the model is shown as such, and nothing runs", async () => {
+  commands.command_propose = () => {
+    const answered = { state: "answered", plugin: null, action: null, input: null } as const;
+    past = [entry(7, { request: "capital of France", result: "Paris.", ...answered })];
+    return { entry: 7, proposal: null, text: "Paris." };
+  };
+  await ask("capital of France");
+  await screen.findByText("Answered.");
+  const text = await screen.findByText("Paris.");
+  expect(text.closest("details")?.open).toBe(true);
+  screen.getByText(/The model's own answer/);
+  expect(screen.queryByText("Open")).toBeNull();
+  expect((screen.getByLabelText("What to do") as HTMLInputElement).value).toBe("");
+  expect(calls).toHaveLength(1);
 });
 
 test("each button shows how far its model is, and nothing runs before", async () => {

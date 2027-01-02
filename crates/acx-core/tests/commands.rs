@@ -133,7 +133,7 @@ async fn a_request_becomes_an_action_with_its_input() {
 
 #[tokio::test]
 async fn only_actions_that_the_assistant_may_run_are_offered() {
-    let (commands, llm) = commands(&["docs/*"], &[queries(), json!("none")]).await;
+    let (commands, llm) = commands(&["docs/*"], &[queries(), json!("none"), json!("none")]).await;
     let proposal = commands.propose("Email Karen that I'm late", None).await.unwrap().proposal;
     assert_eq!(proposal, None);
     for (prompt, _) in &*llm.asked.lock().unwrap() {
@@ -142,19 +142,73 @@ async fn only_actions_that_the_assistant_may_run_are_offered() {
 }
 
 #[tokio::test]
-async fn nothing_is_chosen_when_nothing_is_found() {
-    let (commands, llm) = commands(&[], &[queries()]).await;
-    assert_eq!(commands.propose("Email Karen", None).await.unwrap().proposal, None);
-    assert_eq!(llm.asked.lock().unwrap().len(), 1);
+async fn without_any_action_the_model_can_only_answer_or_not() {
+    let (commands, llm) = commands(&[], &[queries(), json!("none")]).await;
+    let answer = commands.propose("Email Karen", None).await.unwrap();
+    assert_eq!((answer.proposal, answer.text), (None, None));
+    let asked = llm.asked.lock().unwrap();
+    assert_eq!(asked.len(), 2);
+    assert_eq!(asked[1].1.choices, ["answer", "none"]);
+}
+
+#[tokio::test]
+async fn a_request_that_takes_no_action_is_answered() {
+    let answers = [queries(), json!("answer"), json!(" Paris.\n")];
+    let (commands, llm, history) = with_history(&["docs/*", "gmail/*"], &answers).await;
+    let answer = commands.propose("What is the capital of France?", None).await.unwrap();
+    assert_eq!((answer.proposal, answer.text.as_deref()), (None, Some("Paris.")));
+    let entry = history.get(answer.entry).await.unwrap().unwrap();
+    assert_eq!((entry.state, entry.result), (HistoryState::Answered, Some(json!("Paris."))));
+    // There is nothing to run.
+    let run = commands.run(answer.entry, object(json!({})), true).await;
+    assert!(matches!(run, Err(Error::InvalidArgument(_))));
+    {
+        let asked = llm.asked.lock().unwrap();
+        // The actions found are still offered.
+        assert!(asked[1].0.contains("1. gmail/send_mail"), "{}", asked[1].0);
+        let options = &asked[2].1;
+        assert!(options.json_schema.is_none() && options.choices.is_empty());
+    }
+
+    // It can also say so when asked again.
+    llm.answers.lock().unwrap().extend(
+        [queries().to_string(), "none".into(), "answer".into(), "Madrid.".into()].map(Ok),
+    );
+    let second = commands.propose("And of Spain?", None).await.unwrap();
+    assert_eq!(second.text.as_deref(), Some("Madrid."));
+    llm.asked.lock().unwrap().truncate(3);
+
+    // A reply to it brings the answer, whose words are not the user's.
+    let input = json!({"to": "Karen", "body": "Paris"});
+    llm.answers.lock().unwrap().extend([
+        Ok(queries().to_string()),
+        Ok("1".into()),
+        Ok(json!({"input": input}).to_string()),
+    ]);
+    let reply = commands.propose("Email that to Karen", Some(answer.entry)).await.unwrap();
+    let proposal = reply.proposal.unwrap();
+    assert_eq!((json!(proposal.input), proposal.from_result), (input, vec!["body".to_owned()]));
+    let prompt = llm.asked.lock().unwrap()[3].0.clone();
+    assert!(prompt.contains("Your answer: Paris."), "{prompt}");
+
+    // And an answer to a reply is given what the reply is to.
+    llm.answers.lock().unwrap().extend(
+        [queries().to_string(), "answer".into(), "  ".into()].map(Ok),
+    );
+    let reply = commands.propose("Why?", Some(answer.entry)).await.unwrap();
+    // It has nothing to say.
+    assert_eq!((reply.proposal, reply.text), (None, None));
+    let prompt = llm.asked.lock().unwrap().last().unwrap().0.clone();
+    assert!(prompt.contains("Your answer: Paris.") && prompt.contains("Why?"), "{prompt}");
 }
 
 #[tokio::test]
 async fn common_words_find_nothing() {
-    let answers = [json!(["to them", "the"])];
+    let answers = [json!(["to them", "the"]), json!("none")];
     let (commands, llm) = commands(&["docs/*", "gmail/*"], &answers).await;
     // "to" is in a phrase of `gmail/send_mail`, "a" in many descriptions.
     assert_eq!(commands.propose("give it to a zebra", None).await.unwrap().proposal, None);
-    assert_eq!(llm.asked.lock().unwrap().len(), 1);
+    assert_eq!(llm.asked.lock().unwrap()[1].1.choices, ["answer", "none"]);
 }
 
 #[tokio::test]
@@ -216,7 +270,7 @@ async fn an_action_whose_schema_has_no_grammar_is_still_filled_in() {
 async fn an_empty_request_or_an_odd_one_is_no_panic() {
     let (blank, _) = commands(&["gmail/*"], &[]).await;
     assert!(matches!(blank.propose("  ", None).await, Err(Error::InvalidArgument(_))));
-    let (odd, _) = commands(&["gmail/*"], &[json!(["???", "email"]), json!("none")]).await;
+    let (odd, _) = commands(&["gmail/*"], &[json!(["???", "email"]), json!("none"), json!("none")]).await;
     assert_eq!(odd.propose("?!", None).await.unwrap().proposal, None);
 }
 
@@ -266,7 +320,7 @@ async fn requests_and_what_came_of_them_go_into_the_history() {
     commands.run(answer.entry, input, true).await.unwrap();
 
     // No action, and no model.
-    llm.answers.lock().unwrap().extend([Ok("[\"zebra\"]".into()), Err(Error::Llm("broken".into()))]);
+    llm.answers.lock().unwrap().extend([Ok("[\"zebra\"]".into()), Ok("none".into()), Err(Error::Llm("broken".into()))]);
     let answer = commands.propose("zebra", None).await.unwrap();
     let state = history.get(answer.entry).await.unwrap().unwrap().state;
     assert_eq!(state, HistoryState::NoAction);
@@ -322,4 +376,28 @@ async fn a_reply_brings_only_the_entry_it_is_to() {
     let error = commands.propose("and this?", Some(99)).await.unwrap_err();
     assert!(matches!(error, Error::NotFound(_)), "{error}");
     assert_eq!(history2.list(&Default::default()).await.unwrap().total, 2);
+}
+
+#[tokio::test]
+async fn more_of_a_long_result_is_used_where_it_matters() {
+    let (commands, llm, history) = with_history(&["gmail/*"], &[]).await;
+    let page = history.create("open the page", None).await.unwrap().id;
+    let result = json!("word ".repeat(10_000));
+    history.update(page, acx_core::HistoryUpdate::Done { result }).await.unwrap();
+    let mut words = Vec::new();
+    for (choice, last) in [
+        ("answer", "Words.".to_owned()),
+        ("1", json!({"input": {"to": "that", "body": "that"}}).to_string()),
+    ] {
+        llm.answers.lock().unwrap().extend([queries().to_string(), choice.into(), last].map(Ok));
+        commands.propose("Email or summarize that", Some(page)).await.unwrap();
+        let asked: Vec<_> = llm.asked.lock().unwrap().drain(..).collect();
+        words.push(asked.iter().map(|(p, _)| p.matches("word ").count()).collect::<Vec<_>>());
+        assert!(asked[2].0.contains(" …"));
+    }
+    // 1500 bytes to find the action. Then almost all of the context, here of 4096 tokens with
+    // two bytes each, or a quarter of it.
+    assert_eq!((&words[0][..2], &words[1][..2]), (&[300, 300][..], &[300, 300][..]));
+    assert!((1000..1300).contains(&words[0][2]), "{words:?}");
+    assert!((400..420).contains(&words[1][2]), "{words:?}");
 }

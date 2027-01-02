@@ -21,6 +21,6 @@
   {"earlier": {"request": "post on facebook that we moved", "action": "facebook/post", "input": {"text": "We moved"}}, "request": "only for friends", "action": "facebook/post", "input": {"/text": "moved", "/audience": "friends"}},
   {"earlier": {"request": "post on facebook that we moved", "action": "facebook/post", "input": {"text": "We moved"}}, "request": "put it on livejournal instead", "action": "livejournal/post", "input": {"/text": "moved"}},
   {"earlier": {"request": "make me a sandwich", "action": null}, "request": "then greet Ana", "action": "hello/greet", "input": {"/name": "Ana"}},
-  {"earlier": {"request": "make me a sandwich", "action": null}, "request": "why not", "action": null},
+  {"earlier": {"request": "make me a sandwich", "action": null}, "request": "why not", "action": null, "answer": true},
   {"earlier": {"request": "show my documents", "action": "docs/list", "input": {}, "result": {"items": [{"namespace": "global", "name": "shopping", "contents": {"items": ["milk", "eggs"]}}, {"namespace": "global", "name": "trip-plan", "contents": {"text": "Pack on Friday, leave on Saturday"}}, {"namespace": "global", "name": "ideas", "contents": {"text": "Paint the fence"}}], "total": 3, "offset": 0, "limit": 50}}, "request": "wash the car", "action": null}
 ]

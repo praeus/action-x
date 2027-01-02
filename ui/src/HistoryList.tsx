@@ -10,6 +10,7 @@ import type { History } from "./useHistory";
 const STATES: Record<HistoryState, string> = {
   finding: "Thinking…",
   no_action: "No action found",
+  answered: "The model's own answer: it can be wrong, and nothing was done or looked up",
   proposed: "Not run",
   running: "Running…",
   done: "Done",
@@ -96,10 +97,10 @@ function Entry({ entry, repliedTo, isLatest, onReply, onOpen, onDelete }: EntryP
           <Prose text={readableError(error)} />
         </p>
       )}
-      {state === "done" && result !== null && (
+      {(state === "done" || state === "answered") && result !== null && (
         <details open={isLatest || undefined}>
-          <summary>Result</summary>
-          <pre>{typeof result === "string" ? result : JSON.stringify(result, null, 2)}</pre>
+          <summary>{state === "answered" ? "Answer" : "Result"}</summary>
+          <pre className={state === "answered" ? "prose" : undefined}>{typeof result === "string" ? result : JSON.stringify(result, null, 2)}</pre>
           {entry.result_cut && <p className="note">The rest was too long to keep.</p>}
         </details>
       )}
