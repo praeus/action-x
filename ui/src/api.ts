@@ -43,6 +43,8 @@ export interface Answer {
   entry: number;
   /** Null if no action fits. */
   proposal: Proposal | null;
+  /** The model's own answer, if the request takes no action. */
+  text: string | null;
 }
 
 export type ModelStatus =
@@ -86,6 +88,7 @@ export const actionGet = (namespace: string, name: string) =>
 export type HistoryState =
   | "finding"
   | "no_action"
+  | "answered"
   | "proposed"
   | "running"
   | "done"

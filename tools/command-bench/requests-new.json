@@ -38,11 +38,11 @@
   {"request": "open a web page", "action": "browser/open", "missing": ["url"]},
   {"request": "show me a document", "action": "docs/get", "missing": ["name"]},
   {"request": "Make the bedroom warmer", "action": null},
-  {"request": "How tall is Mount Everest?", "action": null},
+  {"request": "How tall is Mount Everest?", "action": null, "answer": true},
   {"request": "Book me a flight to Oslo", "action": null},
   {"request": "Turn the volume down", "action": null},
   {"request": "Take a photo", "action": null},
-  {"request": "What's 17 times 23?", "action": null},
+  {"request": "What's 17 times 23?", "action": null, "answer": true},
   {"request": "Text my brother that I'm outside", "action": null},
-  {"request": "Tell me a joke", "action": null}
+  {"request": "Tell me a joke", "action": null, "answer": true}
 ]

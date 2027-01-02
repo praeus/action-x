@@ -75,6 +75,11 @@ async fn only_an_action_that_is_not_running_or_done_can_be_run() {
     history.update(id, proposed(json!({}))).await.unwrap();
     assert_eq!(run().await.unwrap().state, HistoryState::Running);
     assert!(matches!(run().await, Err(Error::InvalidArgument(_))));
+    let answered = history.create("y", None).await.unwrap().id;
+    history.update(answered, HistoryUpdate::Answered { text: "forty-two".into() }).await.unwrap();
+    assert_eq!(found(&history, "forty").await, [answered]);
+    let run = history.update(answered, HistoryUpdate::Running { input: Map::new() }).await;
+    assert!(matches!(run, Err(Error::InvalidArgument(_))));
     let missing = history.update(99, HistoryUpdate::NoAction).await;
     assert!(matches!(missing, Err(Error::NotFound(_))));
 }

@@ -112,7 +112,7 @@ kept in the table `history` of the same database file as documents, not encrypte
 the user deletes them.
 
 An entry has the `request`, the entry it is a `reply_to`, a `state` (`finding`,
-`no_action`, `proposed`, `running`, `done`, `failed` or `interrupted`), the `plugin` and
+`no_action`, `answered`, `proposed`, `running`, `done`, `failed` or `interrupted`), the `plugin` and
 `action`, the `input`, and the `result` or `error`. A result over 64 KB is cut, and its
 start kept as text. Entries that were `finding` or `running` when the app closed are
 `interrupted` at the next start.
@@ -484,7 +484,9 @@ answer. With `choices` it is one of the given texts. Models that can think befor
 
 `propose(request, reply_to)` finds the action for a request such as "email Bob that I'm
 late". It returns the action with its input and the names of the required parameters that
-the request does not give, or no proposal if no action fits. It runs nothing: once the user
+the request does not give, or no proposal if no action fits. For a request that takes no
+action, such as "what is the capital of France", it returns the model's own answer as
+`text`. That comes from what the model knows, so it can be wrong, and the app says so. `propose` runs nothing: once the user
 has filled in what is missing and has confirmed, `run(entry, input, confirmed)` runs the
 action, with the limits of `PluginManager::exec_as_assistant`. `entry` is the request in
 HistoryManager, which `propose` returns. Both record there what came of it.
@@ -492,7 +494,8 @@ HistoryManager, which `propose` returns. Both record there what came of it.
 1. The LLM writes two to four search queries.
 2. ActionManager searches for those and for the request itself, among the actions that
    the assistant may use. The results are merged by rank, and the best five kept.
-3. The LLM picks one of them, or none.
+3. The LLM picks one of them, or to answer the request itself, or none. If it answers, it
+   is asked for that in plain text, and this is the end.
 4. The LLM fills in the parameters, following the action's input schema. If it says that
    required ones are missing, it is asked for those that it can fill in. Input that does not satisfy the schema is asked for once more.
 5. Values that share no word with the request were made up. Optional ones are dropped,
@@ -511,7 +514,7 @@ prompts, the search or the model:
 
 ```
 cd tools/command-bench
-cargo run --release -- path/to/model.gguf --app        # and once more with --new, --check and --reply
+cargo run --release -- path/to/model.gguf --app        # and once more with --new, --check, --reply and --answer
 ```
 
 ### TranscriptionManager

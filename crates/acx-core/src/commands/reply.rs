@@ -3,7 +3,7 @@
 use serde_json::{Map, Value};
 
 use super::words::words;
-use crate::HistoryEntry;
+use crate::{HistoryEntry, HistoryState};
 
 /// How many characters of the earlier result the model sees. Its context holds some 4000
 /// tokens, and every one of them takes time.
@@ -31,7 +31,11 @@ impl Earlier {
         let result = match (entry.error, entry.result) {
             (Some(error), _) => Some(("It failed", error)),
             // The start of a long one is kept as text, and so are results that are text.
-            (None, Some(Value::String(text))) => Some(("Its result", text)),
+            (None, Some(Value::String(text))) => match entry.state {
+                // It can repeat what an earlier result said, so it is no safer than one.
+                HistoryState::Answered => Some(("Your answer", text)),
+                _ => Some(("Its result", text)),
+            },
             (None, Some(result)) => Some(("Its result", result.to_string())),
             (None, None) => None,
         };
@@ -97,7 +101,6 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::HistoryState;
 
     fn earlier(result: Value) -> Earlier {
         Earlier::new(HistoryEntry {

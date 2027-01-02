@@ -113,9 +113,9 @@ export function MainPage({ models, visible }: Props) {
     setFinding(true);
     setMessage({ text: "Thinking…" });
     try {
-      const { entry, proposal } = await commandPropose(request, replyTo?.id);
+      const { entry, proposal, text } = await commandPropose(request, replyTo?.id);
       if (mine !== turn.current) return;
-      if (!proposal) {
+      if (!proposal && text === null) {
         setMessage({ text: "I found no action for that." });
         return;
       }
@@ -123,6 +123,12 @@ export function MainPage({ models, visible }: Props) {
       setRequest("");
       setReplyTo(undefined);
       history.search("");
+      if (!proposal) {
+        // The answer is in the history.
+        setMessage({ text: "Answered." });
+        setLatest(entry);
+        return;
+      }
       const found = opened(entry, proposal);
       setOpen(found);
       // Only looks something up, and the user has nothing to fill in or to check.
