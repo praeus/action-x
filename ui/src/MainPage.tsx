@@ -16,6 +16,7 @@ import { HistoryList } from "./HistoryList";
 import { Icon } from "./Icon";
 import { ModelButton } from "./ModelButton";
 import { ProposalForm } from "./ProposalForm";
+import { TranscribeButton } from "./TranscribeButton";
 import { useHistory } from "./useHistory";
 import type { Models } from "./useModels";
 
@@ -139,6 +140,18 @@ export function MainPage({ models, visible }: Props) {
     requestInput.current?.focus();
   }
 
+  /** Put what was said into the box, for the user to check: a misheard word can change what
+   * is done. */
+  function heard(text: string) {
+    if (!text) {
+      setMessage({ text: "I heard nothing." });
+      return;
+    }
+    setMessage((message) => (message.isError ? NOTHING : message));
+    setRequest((request) => [request.trim(), text].filter(Boolean).join(" "));
+    requestInput.current?.focus();
+  }
+
   /** Open an entry that has an action and is not done, to run it after all. */
   async function reopen({ id, plugin, action: name, input }: HistoryEntry) {
     const mine = ++turn.current;
@@ -199,16 +212,7 @@ export function MainPage({ models, visible }: Props) {
           onChange={(event) => setRequest(event.target.value)}
         />
         <div className="buttons">
-          <ModelButton
-            model="transcription"
-            status={models.transcription}
-            label="Transcribe"
-            icon="microphone"
-            disabled
-            title="The app cannot record yet"
-            onPress={() => {}}
-            onError={fail}
-          />
+          <TranscribeButton status={models.transcription} onText={heard} onError={fail} />
           <ModelButton
             model="llm"
             status={models.llm}

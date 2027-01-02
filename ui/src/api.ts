@@ -128,6 +128,10 @@ export const llmStatus = () => invoke<ModelStatus>("llm_status");
 
 export const transcriptionStatus = () => invoke<ModelStatus>("transcription_status");
 
+/** `audio` holds 16-bit little-endian samples of one channel, as Base64. */
+export const transcribePcm = (audio: string, sampleRate: number) =>
+  invoke<{ text: string; language: string | null }>("transcribe_pcm", { audio, sampleRate });
+
 /** Download a model, or try again after a failure. Without `model`, both. */
 export const modelsDownload = (model?: "llm" | "transcription") =>
   invoke<void>("models_download", { model });

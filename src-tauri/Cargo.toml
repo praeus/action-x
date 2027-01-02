@@ -27,6 +27,7 @@ acx-llm.workspace = true
 acx-secrets.workspace = true
 acx-transcription.workspace = true
 acx-core = { workspace = true, features = ["llm", "transcription", "wasm"] }
+base64 = "0.22"
 serde.workspace = true
 serde_json.workspace = true
 tauri = { version = "2", features = [] }

@@ -1,6 +1,7 @@
 /** Drawn in a square of 24, with lines only. */
 const PATHS = {
   microphone: "M12 3a3 3 0 0 0-3 3v5a3 3 0 0 0 6 0V6a3 3 0 0 0-3-3ZM5 11a7 7 0 0 0 14 0M12 18v3",
+  stop: "M7 7h10v10H7Z",
   play: "M7 4.5v15l12-7.5Z",
   download: "M12 4v11M7 10.5l5 5 5-5M5 20h14",
   retry: "M20 11a8 8 0 1 0-2.3 6.7M20 4v7h-7",

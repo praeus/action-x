@@ -523,6 +523,10 @@ with SenseVoice int8 (~240 MB, zh/en/ja/ko/yue). SenseVoice is an offline
 model, so there is no streaming; sherpa-onnx's VAD could chunk live audio
 into clips if that is needed later.
 
+The app's page records with the microphone of the web view (`ui/src/recorder.ts`) and puts
+the text into the request box, to be checked before it runs. Android asks for the permission
+on first use. On Linux the web view may have no access to the microphone.
+
 Models are downloaded to the models folder and loaded from it: see
 [Folders and config files](#folders-and-config-files).
 
@@ -535,7 +539,7 @@ remove_field/merge_upsert/exists/delete/verify/list/search`,
 `settings_get/update/reset`, `env_list/set/delete`, `secret_set/exists/delete`, `models_download`, `llm_status`,
 `llm_models`, `llm_find_models`, `llm_pick_model`, `llm_delete_model`, `llm_prompt`, `llm_prompt_stream` (streams `{event: "token" | "done" |
 "error"}` over a `Channel`), `transcription_status`, `transcribe` (samples +
-sample rate), `transcribe_wav`. The `doc_*`
+sample rate), `transcribe_pcm` (the same as Base64 of 16-bit samples), `transcribe_wav`. The `doc_*`
 commands take a `namespace` and an optional `scope` (default `namespace`);
 `doc_list` and `doc_search` take the scope in `query`. `action_list` and
 `action_search` take an optional `namespace` filter in `query`. `plugin_exec`

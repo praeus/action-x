@@ -11,7 +11,6 @@ interface Props {
   label: string;
   icon: IconName;
   disabled?: boolean;
-  title?: string;
   main?: boolean;
   /** Left out for a button that submits its form. */
   onPress?: () => void;
@@ -21,7 +20,7 @@ interface Props {
 /** A button that needs a model. Until that is ready, it shows how far the model is, and
  * starts the download where that is up to the user. */
 export function ModelButton(props: Props) {
-  const { model, status, label, icon, disabled, title, main, onPress, onError } = props;
+  const { model, status, label, icon, disabled, main, onPress, onError } = props;
   const [starting, setStarting] = useState(false);
   const className = main ? "main" : undefined;
 
@@ -43,7 +42,6 @@ export function ModelButton(props: Props) {
           type={onPress ? "button" : "submit"}
           className={className}
           disabled={disabled}
-          title={title}
           onClick={onPress}
         >
           <Icon name={icon} />
