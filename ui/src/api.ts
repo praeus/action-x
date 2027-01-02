@@ -62,11 +62,67 @@ export function errorMessage(error: unknown): string {
   return message ?? String(error);
 }
 
-export const commandPropose = (request: string) =>
-  invoke<Answer>("command_propose", { request });
+/** `replyTo` is the id of the history entry that this is a reply to. */
+export const commandPropose = (request: string, replyTo?: number) =>
+  invoke<Answer>("command_propose", { request, replyTo });
 
 export const commandRun = (entry: number, input: Input, confirmed: boolean) =>
   invoke<unknown>("command_run", { entry, input, confirmed });
+
+export const actionGet = (namespace: string, name: string) =>
+  invoke<Action | null>("action_get", { namespace, name });
+
+export type HistoryState =
+  | "finding"
+  | "no_action"
+  | "proposed"
+  | "running"
+  | "done"
+  | "failed"
+  | "interrupted";
+
+export interface HistoryEntry {
+  id: number;
+  request: string;
+  reply_to: number | null;
+  state: HistoryState;
+  plugin: string | null;
+  action: string | null;
+  input: Input | null;
+  result: unknown;
+  /** `result` is only the start of it, as text. */
+  result_cut: boolean;
+  error: string | null;
+  /** Unix time in milliseconds. */
+  created_at: number;
+  updated_at: number;
+}
+
+export interface Page<T> {
+  items: T[];
+  total: number;
+}
+
+/** Newest first. With `text`, only the entries that match it. */
+export const historyPage = (text: string, limit: number) =>
+  text.trim()
+    ? invoke<Page<HistoryEntry>>("history_search", { text, query: { limit } })
+    : invoke<Page<HistoryEntry>>("history_list", { query: { limit } });
+
+export const historyDelete = (id: number) => invoke<boolean>("history_delete", { id });
+
+export const historyClear = () => invoke<number>("history_clear");
+
+/** What the assistant may use, such as `docs/*` and `example.com`. */
+export interface AssistantSettings {
+  allowed_actions: string[];
+  allowed_hosts: string[];
+}
+
+export const assistantGet = () => invoke<AssistantSettings>("assistant_get");
+
+export const assistantSet = (settings: AssistantSettings) =>
+  invoke<void>("assistant_set", { settings });
 
 export const llmStatus = () => invoke<ModelStatus>("llm_status");
 
@@ -131,5 +187,9 @@ export const llmModels = () => invoke<LlmModels>("llm_models");
 /** The models behind a link to Hugging Face. */
 export const llmFindModels = (link: string) =>
   invoke<{ name: string; url: string; size: number }[]>("llm_find_models", { link });
+
+/** Have the user pick a model file. Null if they pick none. */
+export const llmPickModel = () =>
+  invoke<{ name: string; file: string; size: number } | null>("llm_pick_model");
 
 export const llmDeleteModel = (id: string) => invoke<boolean>("llm_delete_model", { id });

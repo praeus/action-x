@@ -42,8 +42,8 @@ crates/acx-*/         the others are plugins, a crate each (see "Plugin crates")
 crates/acx-testing/   runs a plugin as the app would, for the tests of those crates
 src-tauri/            the Tauri app: starts LocalManager, exposes it as commands
   gen/android/        generated Android project (`tauri android init`)
-ui/                   the frontend (TypeScript and React, built with Vite): type a
-                      request, confirm, see the result; src/api.ts has the commands
+ui/                   the frontend (TypeScript and React, built with Vite): requests,
+                      the history and the settings; src/api.ts has the commands
 tools/command-bench/  measures how well a model turns requests into actions
 ```
 
@@ -471,8 +471,9 @@ loaded again, and `models()` says why under `problem`. `download()` then tries o
 
 `find_models(link)` lists the models behind a link to a repository, folder or file on
 Hugging Face, to be added to `llm.custom_models`. They have to be public, and one GGUF file
-each. A downloaded one is kept as `added/<id>.gguf` in the models folder; a `file` is used
-where it is. `delete_model(id)` deletes a downloaded one that is not in use.
+each. A downloaded one is kept as `added/<id>.gguf` in the models folder. A `file` is used
+where it is; Android's are copied to `added` first, as apps cannot open picked files by their
+path. `delete_model(id)` deletes one in the models folder that is not in use.
 
 With `json_schema`, the answer is JSON that follows the schema. The schema becomes a GBNF
 grammar, and only tokens that it allows are generated. Limits on numbers, formats other
@@ -532,7 +533,7 @@ remove_field/merge_upsert/exists/delete/verify/list/search`,
 `action_get/list/search`, `plugin_list`, `plugin_exec`, `plugin_install`,
 `command_propose`, `command_run`, `history_list/search/delete/clear`, `assistant_get/set`,
 `settings_get/update/reset`, `env_list/set/delete`, `secret_set/exists/delete`, `models_download`, `llm_status`,
-`llm_models`, `llm_find_models`, `llm_delete_model`, `llm_prompt`, `llm_prompt_stream` (streams `{event: "token" | "done" |
+`llm_models`, `llm_find_models`, `llm_pick_model`, `llm_delete_model`, `llm_prompt`, `llm_prompt_stream` (streams `{event: "token" | "done" |
 "error"}` over a `Channel`), `transcription_status`, `transcribe` (samples +
 sample rate), `transcribe_wav`. The `doc_*`
 commands take a `namespace` and an optional `scope` (default `namespace`);

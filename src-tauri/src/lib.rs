@@ -3,6 +3,7 @@
 
 mod commands;
 mod downloads;
+mod model_files;
 mod plugins;
 
 use std::sync::Arc;
@@ -32,6 +33,8 @@ pub fn run() {
 
     tauri::Builder::default()
         .plugin(downloads::plugin())
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_fs::init())
         .setup(|app| {
             let app_dir = app.path().app_data_dir()?;
             tracing::info!("app data directory: {}", app_dir.display());
@@ -47,6 +50,7 @@ pub fn run() {
             let manager = tauri::async_runtime::block_on(start)?;
             app.manage(AppState(Arc::new(manager)));
             app.manage(Env(env));
+            app.manage(model_files::ModelsFolder(folders.models));
             app.manage(Secrets(secrets));
             // Not created by Tauri itself (`create` in tauri.conf.json), which would do so
             // before this: commands of the page fail until the states above are there.
@@ -99,6 +103,7 @@ pub fn run() {
             commands::llm_status,
             commands::llm_models,
             commands::llm_find_models,
+            commands::llm_pick_model,
             commands::llm_delete_model,
             commands::llm_prompt,
             commands::llm_prompt_stream,

@@ -3,22 +3,33 @@ import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
 import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
-import type { Answer } from "../src/api";
+import type { Answer, HistoryEntry } from "../src/api";
 import { App } from "../src/App";
 
 type Command = (args: Record<string, unknown>) => unknown;
 
 let calls: [string, unknown][];
 let commands: Record<string, Command>;
+let past: HistoryEntry[];
 
 beforeEach(() => {
   calls = [];
+  past = [];
+  location.hash = "";
   commands = {
     llm_status: () => ({ state: "ready" }),
     transcription_status: () => ({ state: "ready" }),
+    history_list: ({ query }) => ({
+      items: past.slice(0, (query as { limit: number }).limit),
+      total: past.length,
+    }),
+    history_search: ({ text }) => {
+      const items = past.filter(({ request }) => request.includes(text as string));
+      return { items, total: items.length };
+    },
   };
   mockIPC((name, args) => {
-    if (!name.endsWith("_status")) calls.push([name, args]);
+    if (!/_status$|^history_(list|search)$/.test(name)) calls.push([name, args]);
     const command = commands[name];
     if (!command) throw new Error(`no command ${name}`);
     return command(args as Record<string, unknown>);
@@ -37,9 +48,32 @@ function answer(readOnly: boolean, input = {}, missing: string[] = []): Answer {
   return { entry: 7, proposal };
 }
 
-async function ask(text = "do it") {
+function entry(id: number, more: Partial<HistoryEntry> = {}): HistoryEntry {
+  return {
+    id,
+    request: `request ${id}`,
+    reply_to: null,
+    state: "done",
+    plugin: "docs",
+    action: "act",
+    input: { name: "a" },
+    result: null,
+    result_cut: false,
+    error: null,
+    created_at: 0,
+    updated_at: 0,
+    ...more,
+  };
+}
+
+async function start() {
   render(<App />);
-  const user = userEvent.setup();
+  await screen.findByRole("button", { name: "Do it" });
+  return userEvent.setup();
+}
+
+async function ask(text = "do it") {
+  const user = await start();
   await user.type(screen.getByLabelText("What to do"), `${text}{Enter}`);
   return user;
 }
@@ -51,12 +85,17 @@ const run = (input: unknown, confirmed: boolean) => [
 
 test("a lookup runs at once and shows its result", async () => {
   commands.command_propose = () => answer(true, { name: "a" });
-  commands.command_run = () => ({ found: 1 });
+  commands.command_run = () => {
+    past = [entry(7, { request: "find a", result: { found: 1 } })];
+    return { found: 1 };
+  };
   await ask("find a");
   await screen.findByText("Done.");
   expect(calls[0]).toEqual(["command_propose", { request: "find a" }]);
   expect(calls.slice(1)).toEqual([run({ name: "a" }, false)] as typeof calls);
-  expect(screen.getByText(/"found": 1/)).toBeDefined();
+  const result = await screen.findByText(/"found": 1/);
+  expect(result.closest("details")?.open).toBe(true);
+  expect((screen.getByLabelText("What to do") as HTMLInputElement).value).toBe("");
 });
 
 test("any other action waits until the user has completed and confirmed it", async () => {
@@ -116,24 +155,102 @@ test("the result of a cancelled action is dropped", async () => {
   expect(screen.getByRole("status").textContent).toBe("");
 });
 
-test("it says when nothing fits, and when the model is not ready", async () => {
-  let reply = (_: unknown) => {};
-  commands.llm_status = () => ({ state: "downloading", file: "m", downloaded: 1, total: 4 });
-  commands.command_propose = () => new Promise((resolve) => (reply = resolve));
+test("it says when nothing fits", async () => {
+  commands.command_propose = () => ({ entry: 7, proposal: null });
   await ask();
-  await screen.findByText("downloading 25%");
-  await screen.findByText(/^Waiting for the language model/);
-  reply({ entry: 7, proposal: null });
   await screen.findByText("I found no action for that.");
+  // To say it in another way.
+  expect((screen.getByLabelText("What to do") as HTMLInputElement).value).toBe("do it");
 });
 
-test("models that wait for it are downloaded together", async () => {
-  commands.llm_status = () => ({ state: "not_downloaded", size: 1.3e9, error: "no connection" });
-  commands.transcription_status = () => ({ state: "not_downloaded", size: 2.4e8, error: null });
+test("each button shows how far its model is, and nothing runs before", async () => {
+  commands.llm_status = () => ({ state: "downloading", file: "m", downloaded: 1, total: 4 });
+  commands.transcription_status = () => ({ state: "loading" });
+  render(<App />);
+  const button = await screen.findByRole("button", { name: "Do it 25%" });
+  expect(button.hasAttribute("disabled")).toBe(true);
+  screen.getByRole("button", { name: "Transcribe loading" });
+  await userEvent.type(screen.getByLabelText("What to do"), "x{Enter}");
+  expect(calls).toEqual([]);
+});
+
+test("each button downloads its own model, and tries again", async () => {
+  commands.llm_status = () => ({ state: "not_downloaded", size: 1.3e9, error: null });
+  commands.transcription_status = () => ({ state: "failed", error: "no connection" });
   commands.models_download = () => null;
   render(<App />);
-  await screen.findByText(/about 1.5 GB/);
-  await screen.findByText("no connection");
-  await userEvent.click(screen.getByText("Download"));
-  expect(calls).toEqual([["models_download", {}]]);
+  await userEvent.click(await screen.findByText("Download 1.3 GB"));
+  screen.getByText("no connection");
+  await userEvent.click(screen.getByText("Try again"));
+  expect(calls).toEqual([
+    ["models_download", { model: "llm" }],
+    ["models_download", { model: "transcription" }],
+  ]);
+});
+
+test("a reply names the one entry, and the next request does not", async () => {
+  past = [entry(2), entry(1)];
+  commands.command_propose = () => answer(false, { name: "a" });
+  const user = await start();
+  await screen.findByText("request 1");
+  await user.click(screen.getAllByText("Reply")[1]!);
+  screen.getByText("Reply to “request 1”");
+  const box = screen.getByLabelText("What to do");
+  expect(document.activeElement).toBe(box);
+  await user.type(box, "again{Enter}");
+  await screen.findByText("Confirm and run");
+  await user.type(box, "new{Enter}");
+  await waitFor(() => expect(calls).toHaveLength(2));
+  expect(calls[0]).toEqual(["command_propose", { request: "again", replyTo: 1 }]);
+  expect(calls[1]).toEqual(["command_propose", { request: "new" }]);
+});
+
+test("a reply can be called off", async () => {
+  past = [entry(1)];
+  const user = await start();
+  await user.click(await screen.findByText("Reply"));
+  await user.click(screen.getByLabelText("Do not reply"));
+  expect(screen.queryByText(/^Reply to/)).toBeNull();
+});
+
+test("an entry that was not run can be opened and run, but never by itself", async () => {
+  past = [entry(3, { state: "proposed", input: {} }), entry(2), entry(1, { state: "no_action", action: null })];
+  commands.action_get = () => answer(true).proposal?.action;
+  commands.command_run = () => null;
+  const user = await start();
+  await screen.findByText("request 1");
+  // Only the first has an action and is not done.
+  await user.click(screen.getByText("Open"));
+  await user.type(await screen.findByLabelText(/^name: please fill in/), "b");
+  expect(calls).toEqual([["action_get", { namespace: "docs", name: "act" }]]);
+  await user.click(screen.getByText("Run"));
+  await screen.findByText("Done.", { selector: "[role=status]" });
+  expect(calls[1]).toEqual(["command_run", { entry: 3, input: { name: "b" }, confirmed: true }]);
+});
+
+test("the history can be searched, loads more, and entries can be deleted", async () => {
+  past = Array.from({ length: 30 }, (_, n) => entry(30 - n));
+  commands.history_delete = ({ id }) => {
+    past = past.filter((entry) => entry.id !== id);
+    return true;
+  };
+  const user = await start();
+  await screen.findByText("request 11");
+  expect(screen.queryByText("request 10")).toBeNull();
+  await user.click(screen.getByText("Show more"));
+  await screen.findByText("request 1");
+  expect(screen.queryByText("Show more")).toBeNull();
+  await user.type(screen.getByLabelText("Search the history"), "request 7");
+  await waitFor(() => expect(screen.getAllByRole("listitem")).toHaveLength(1));
+  await user.click(screen.getByLabelText("Delete"));
+  await screen.findByText("Nothing found.");
+  expect(past).toHaveLength(29);
+});
+
+test("a result is shown as plain text", async () => {
+  past = [entry(1, { result: "<b id=bad>x</b>", result_cut: true })];
+  await start();
+  await screen.findByText("<b id=bad>x</b>");
+  screen.getByText("The rest was too long to keep.");
+  expect(document.querySelector("#bad")).toBeNull();
 });
