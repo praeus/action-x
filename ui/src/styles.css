@@ -1,0 +1,154 @@
+:root {
+  color-scheme: light dark;
+  --line: #8886;
+  --soft: #8882;
+  --accent: #2f6fde;
+  --bad: #c4382b;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --accent: #7aa7ff;
+    --bad: #ff8a7a;
+  }
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  font: 1rem/1.5 system-ui, sans-serif;
+  margin: 0 auto;
+  padding: 1.5rem 1rem 3rem;
+  max-width: 40rem;
+}
+
+h1 {
+  font-size: 1.25rem;
+  margin: 0 0 1rem;
+}
+
+h2 {
+  font-size: 1.1rem;
+  margin: 0;
+}
+
+p {
+  margin: 0.5rem 0;
+}
+
+code, pre {
+  background: var(--soft);
+  border-radius: 4px;
+}
+
+code {
+  padding: 0.1em 0.3em;
+}
+
+pre {
+  padding: 0.75rem;
+  overflow: auto;
+  max-height: 24rem;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+input, select, textarea, button {
+  font: inherit;
+  color: inherit;
+  padding: 0.5rem 0.65rem;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: transparent;
+}
+
+input:not([type=checkbox]), select, textarea {
+  width: 100%;
+}
+
+option {
+  background: Canvas;
+  color: CanvasText;
+}
+
+textarea {
+  resize: vertical;
+}
+
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+button {
+  cursor: pointer;
+}
+
+button.main {
+  background: #2f6fde;
+  border-color: #2f6fde;
+  color: #fff;
+}
+
+button:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.ask {
+  display: flex;
+  gap: 0.5rem;
+}
+
+.ask input {
+  flex: 1;
+  min-width: 0;
+}
+
+.panel {
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 1rem;
+  margin-top: 1rem;
+}
+
+.field {
+  display: block;
+  margin-top: 0.75rem;
+}
+
+.field .name {
+  display: block;
+  font-weight: 600;
+}
+
+.field .note {
+  font-weight: 400;
+  opacity: 0.75;
+}
+
+.missing .name {
+  color: var(--bad);
+}
+
+.missing :is(input, select, textarea) {
+  border-color: var(--bad);
+}
+
+.buttons {
+  display: flex;
+  gap: 0.5rem;
+  margin-top: 1rem;
+}
+
+.error {
+  color: var(--bad);
+}
+
+footer {
+  margin-top: 2rem;
+  font-size: 0.875rem;
+  opacity: 0.8;
+}

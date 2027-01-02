@@ -4,10 +4,12 @@
   "version": "0.1.0",
   "identifier": "org.praeus.actionx",
   "build": {
-    "frontendDist": "../ui"
+    "beforeDevCommand": "bun run dev",
+    "devUrl": "http://localhost:5173",
+    "beforeBuildCommand": "bun run build",
+    "frontendDist": "../ui/dist"
   },
   "app": {
-    "withGlobalTauri": true,
     "windows": [
       {
         "title": "Action X",
@@ -17,7 +19,8 @@
       }
     ],
     "security": {
-      "csp": null
+      "csp": "default-src 'self'; connect-src ipc: http://ipc.localhost; img-src 'self' data:; object-src 'none'; base-uri 'none'",
+      "devCsp": null
     }
   },
   "bundle": {

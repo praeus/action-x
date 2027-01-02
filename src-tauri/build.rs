@@ -38,7 +38,7 @@ fn copy_android_cxx_shared() {
     let manifest = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap());
     let dest_dir = manifest.join("gen/android/app/src/main/jniLibs").join(abi);
     if !manifest.join("gen/android").is_dir() {
-        println!("cargo:warning=gen/android is missing; run `npm run tauri android init`");
+        println!("cargo:warning=gen/android is missing; run `bun run tauri android init`");
         return;
     }
     fs::create_dir_all(&dest_dir).unwrap();
