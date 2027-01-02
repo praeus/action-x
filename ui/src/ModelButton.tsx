@@ -66,12 +66,20 @@ export function ModelButton(props: Props) {
         </button>
       );
     }
-    default:
+    default: {
+      const downloading = status?.state === "downloading";
+      const text = downloading ? `Downloading ${percentage(status)}` : status ? "Loading…" : label;
       return (
-        <button type="button" className={className} disabled>
-          <Icon name={icon} />
-          {label} {status?.state === "downloading" ? percentage(status) : status ? "loading" : "…"}
+        <button
+          type="button"
+          className={className}
+          disabled
+          aria-label={status ? `${label}: ${text}` : undefined}
+        >
+          <Icon name={downloading ? "download" : icon} />
+          {text}
         </button>
       );
+    }
   }
 }
