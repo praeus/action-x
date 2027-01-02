@@ -319,33 +319,6 @@ pub trait DocManager: Send + Sync {
         name: &str,
         contents: Value,
     ) -> Result<Document>;
-    /// One field of the contents. `NotFound` if the document is absent, `None`
-    /// if the field is.
-    async fn get_field(
-        &self,
-        namespace: &str,
-        scope: Scope,
-        name: &str,
-        path: &str,
-    ) -> Result<Option<Value>>;
-    /// Set one field, creating intermediate objects as needed. For arrays the
-    /// last segment may be an existing index, the length, or `-` to append.
-    async fn set_field(
-        &self,
-        namespace: &str,
-        scope: Scope,
-        name: &str,
-        path: &str,
-        value: Value,
-    ) -> Result<Document>;
-    /// Remove one field. Returns the document unchanged if the field is absent.
-    async fn remove_field(
-        &self,
-        namespace: &str,
-        scope: Scope,
-        name: &str,
-        path: &str,
-    ) -> Result<Document>;
     /// Create the document from `patch` if absent, else apply `patch` to it as
     /// a JSON Merge Patch (RFC 7396: objects merge recursively, `null` deletes
     /// a key, anything else replaces). `schema` of `None` keeps the document's

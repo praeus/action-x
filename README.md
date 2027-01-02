@@ -93,7 +93,6 @@ underscores, and are case-sensitive. Schemas are shared by all namespaces.
 |---|---|
 | Schemas | `put_schema`, `get_schema`, `delete_schema`, `list_schemas`, `validate`, `verify` (re-check a stored document) |
 | Contents | `create`, `create_in` (generated name), `get`, `get_contents`, `set_contents`, `exists`, `delete` |
-| Fields | `get_field`, `set_field` (creates missing objects; `-` appends to arrays), `remove_field` |
 | Upsert | `merge_upsert`: create, or apply a JSON Merge Patch (RFC 7396) |
 | Queries | `list` and `search`, both with a namespace and a `ListQuery`: scope, schema, field filters (`eq`, `ne`, `lt`, `lte`, `gt`, `gte`, `contains`, `starts_with`, `exists`), multi-key sort, offset/limit paging with a total count |
 
@@ -102,8 +101,9 @@ shorthand (`address.city`). `search` uses an FTS5 index over every string in
 the document, kept in sync by triggers; all words must match, the last as a
 prefix, results ranked by bm25 with a highlighted snippet.
 
-Read-modify-write methods run in an immediate transaction on a single
-connection, so concurrent `set_field`/`merge_upsert` calls never lose updates.
+Nothing changes a single field by its path: a part of a document is changed with
+`merge_upsert`, which runs in an immediate transaction on a single connection, so
+concurrent calls never lose updates. A list is replaced as a whole.
 
 ### HistoryManager
 
@@ -238,7 +238,7 @@ Two plugins are always loaded, and surface a manager each:
 
 | Plugin | Actions |
 |---|---|
-| `docs` | `create`, `get`, `set`, `get_field`, `set_field`, `remove_field`, `merge_upsert`, `exists`, `delete`, `verify`, `list`, `search`, `get_schema`, `list_schemas`, `validate` |
+| `docs` | `create`, `get`, `set`, `merge_upsert`, `exists`, `delete`, `verify`, `list`, `search`, `get_schema`, `list_schemas`, `validate` |
 | `actions` | `get`, `list`, `search` |
 
 To write a plugin, implement `Plugin`: `get_config` returns its name and actions,
@@ -538,8 +538,7 @@ Models are downloaded to the models folder and loaded from it: see
 
 ## Tauri commands
 
-`schema_put/get/delete/list`, `doc_create/get/set/get_field/set_field/
-remove_field/merge_upsert/exists/delete/verify/list/search`,
+`schema_put/get/delete/list`, `doc_create/get/set/merge_upsert/exists/delete/verify/list/search`,
 `action_get/list/search`, `plugin_list`, `plugin_exec`, `plugin_install`,
 `command_propose`, `command_run`, `history_list/search/delete/clear`, `assistant_get/set`,
 `settings_get/update/reset`, `env_list/set/delete`, `secret_set/exists/delete`, `models_download`, `llm_status`,
